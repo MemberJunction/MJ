@@ -819,7 +819,7 @@ export class AvailabilityProjectionService {
 
     const perAccountRawEvents = new UUIDMap<RawProviderBusyEvent[]>();
     for (const block of liveRes.Blocks) {
-      const acct = this.matchLiveBlockToAccount(block, accountById, accountByInboxId, params.UnprojectedAccounts);
+      const acct = this.matchLiveBlockToAccount(block, accountById, accountByInboxId);
       if (!acct) {
         continue;
       }
@@ -868,7 +868,6 @@ export class AvailabilityProjectionService {
     block: LiveCalendarFreeBusyBlock,
     accountById: UUIDMap<MJCalendarAvailabilityAccountEntity>,
     accountByInboxId: UUIDMap<MJCalendarAvailabilityAccountEntity>,
-    unprojectedAccounts: readonly MJCalendarAvailabilityAccountEntity[],
   ): MJCalendarAvailabilityAccountEntity | null {
     if (block.AccountID) {
       const byId = accountById.Get(block.AccountID);
@@ -882,6 +881,7 @@ export class AvailabilityProjectionService {
         return byInbox;
       }
     }
-    return unprojectedAccounts.length === 1 ? unprojectedAccounts[0]! : null;
+    // Security (F-30): Fail closed for unattributed live blocks — never fall back to an arbitrary account.
+    return null;
   }
 }

@@ -261,8 +261,11 @@ describe('SessionManager.CreateSession', () => {
 
     it('reuses a supplied conversation without creating a new one', async () => {
         hasPermissionMock.mockResolvedValue(true);
+        const existingConversation = makeSessionEntity({ ID: 'conv-existing', UserID: 'user-1' });
         const session = makeSessionEntity({ ID: 'session-x' });
-        const { provider, handedOut } = makeProvider(() => session);
+        const { provider } = makeProvider((name) =>
+            name === 'MJ: Conversations' ? existingConversation : session,
+        );
         const mgr = new SessionManager();
 
         await mgr.CreateSession(
@@ -271,8 +274,9 @@ describe('SessionManager.CreateSession', () => {
             provider,
         );
 
-        // Only one entity (the session) should have been requested — no Conversation.
-        expect(handedOut.length).toBe(1);
+        // Ownership of the supplied conversation is verified via Load(), without creating/saving a new conversation.
+        expect(existingConversation.Load).toHaveBeenCalledWith('conv-existing');
+        expect(existingConversation.Save).not.toHaveBeenCalled();
         expect(session.ConversationID).toBe('conv-existing');
     });
 
@@ -332,12 +336,15 @@ describe('SessionManager.CreateSession', () => {
 
     it('throws (with the entity error detail) when the session save fails', async () => {
         hasPermissionMock.mockResolvedValue(true);
+        const existingConversation = makeSessionEntity({ ID: 'conv-existing', UserID: 'user-1' });
         const session = makeSessionEntity({
             ID: 'session-fail',
             Save: vi.fn(async () => false),
             LatestResult: { CompleteMessage: 'session insert denied' },
         });
-        const { provider } = makeProvider(() => session);
+        const { provider } = makeProvider((name) =>
+            name === 'MJ: Conversations' ? existingConversation : session,
+        );
         const mgr = new SessionManager();
 
         await expect(
@@ -1007,7 +1014,7 @@ describe('SessionManager — server-side channel plugin lifecycle notifications'
 
     it('CreateSession does NOT notify the host when the session save fails (no half-open plugins)', async () => {
         hasPermissionMock.mockResolvedValue(true);
-        const session = makeSessionEntity({ Save: vi.fn(async () => false) });
+        const session = makeSessionEntity({ UserID: 'user-1', Save: vi.fn(async () => false) });
         const { provider } = makeProvider(() => session);
         const mgr = new SessionManager();
 
@@ -1020,7 +1027,7 @@ describe('SessionManager — server-side channel plugin lifecycle notifications'
     it('a throwing host start notification never breaks session creation (best-effort)', async () => {
         hasPermissionMock.mockResolvedValue(true);
         hostSessionStartedMock.mockRejectedValue(new Error('plugin layer boom'));
-        const session = makeSessionEntity({ ID: 'session-new' });
+        const session = makeSessionEntity({ ID: 'session-new', UserID: 'user-1' });
         const { provider } = makeProvider(() => session);
         const mgr = new SessionManager();
 

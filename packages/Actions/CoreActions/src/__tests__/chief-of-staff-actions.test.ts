@@ -109,6 +109,8 @@ vi.mock('@memberjunction/ai-core-plus', async (importOriginal) => {
 });
 
 vi.mock('@memberjunction/ai-agents', () => ({
+    INTER_AGENT_REQUEST_CREATE_OPERATION: 'AI.SendInterAgentRequest.Create',
+    RunWithInterAgentRequestScope: <T>(_senderId: string, _targetId: string, fn: () => T): T => fn(),
     AgentWakeTriggerService: {
         Instance: {
             TriggerWakeForWorkstream: (...args: unknown[]) => triggerWakeForWorkstreamMock(...args),
@@ -729,8 +731,13 @@ describe('Chief of Staff Actions Suite', () => {
             // The Approval request type is resolved by name through the AI engine cache, never hardcoded.
             expect(requestStub.RequestTypeID).toBe('approval-type-id');
             expect(resolveRequestTypeMock).toHaveBeenCalledWith('Approval', params.ContextUser);
-            expect(params.Params.find((p: ActionParam) => p.Name === 'DeliveryMode')?.Value).toBe('InterAgent');
+            // F-23: Opaque receipt does NOT leak DeliveryMode or private TargetAgentID/TargetAgentName.
+            expect(params.Params.find((p: ActionParam) => p.Name === 'DeliveryMode')).toBeUndefined();
+            expect(params.Params.find((p: ActionParam) => p.Name === 'TargetAgentID')).toBeUndefined();
+            expect(params.Params.find((p: ActionParam) => p.Name === 'ReceiptStatus')?.Value).toBe('Queued');
             expect(params.Params.find((p: ActionParam) => p.Name === 'AgentRequestID')?.Value).toBe('req-555');
+            const savedEnvelope = JSON.parse(requestStub.Comments ?? '{}') as InterAgentCoordinationEnvelope;
+            expect(savedEnvelope.deliveryMode).toBe('InterAgent');
         });
 
         it('fails with REQUEST_TYPE_NOT_FOUND instead of saving when the Approval request type is not in metadata', async () => {
@@ -1004,7 +1011,8 @@ describe('Chief of Staff Actions Suite', () => {
             expect(parsed.targetAgentID).toBe('factory-agent-id');
             expect(parsed.targetAgentName).toBe('Software Factory');
             expect(parsed.deliveryMode).toBe('InterAgent');
-            expect(params.Params.find((p: ActionParam) => p.Name === 'TargetAgentID')?.Value).toBe('factory-agent-id');
+            expect(params.Params.find((p: ActionParam) => p.Name === 'TargetAgentID')).toBeUndefined();
+            expect(params.Params.find((p: ActionParam) => p.Name === 'ReceiptStatus')?.Value).toBe('Queued');
         });
 
         it('TriggerAgentWakeAction delegates to AgentWakeTriggerService.TriggerWakeForWorkstream for Owner/self wakes and rejects unauthorized cross-user wakes', async () => {

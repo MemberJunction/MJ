@@ -1176,13 +1176,19 @@ describe('Provider-Capability-Driven Message Reactions (Server)', () => {
       delTables['MJ: Conversations']![0]!['UserID'] = USER_MARCO_ID;
       vi.spyOn(
         delService as unknown as {
-          loadAccessibleThreadWithStatus: () => Promise<{ Status: 'ok'; Thread: Record<string, unknown>; IsSharedGrant: boolean }>;
+          loadThreadWithAgentBinding: () => Promise<{
+            Status: 'ok';
+            Thread: Record<string, unknown>;
+            IsSharedGrant: boolean;
+            Account: Record<string, unknown>;
+          }>;
         },
-        'loadAccessibleThreadWithStatus',
+        'loadThreadWithAgentBinding',
       ).mockResolvedValue({
         Status: 'ok',
         Thread: delTables['MJ: Inbox Threads']!.find((t) => t['ID'] === THR_COLLAB_ID)!,
         IsSharedGrant: true,
+        Account: delTables['MJ: Inbox Accounts']!.find((a) => a['ID'] === ACCT_COLLAB_ID)!,
       });
       vi.spyOn(
         delService as unknown as { loadAccount: () => Promise<Record<string, unknown>> },

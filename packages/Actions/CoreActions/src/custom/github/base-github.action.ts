@@ -170,6 +170,7 @@ export abstract class GitHubBaseAction extends BaseAction {
 
         const auth = await ResolveGitHubAuth({
             ContextUser: params.ContextUser,
+            Provider: params.Provider,
             CredentialID: credentialId,
             CredentialName: credentialName,
             CompanyID: companyId,

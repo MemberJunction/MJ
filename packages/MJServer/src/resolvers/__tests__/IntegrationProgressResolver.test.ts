@@ -16,20 +16,76 @@ vi.mock('../../generic/PubSubManager.js', () => ({
     },
 }));
 
-// Silence LogError so a deliberately-failing serialization test doesn't spam output.
-vi.mock('@memberjunction/core', () => ({
-    LogError: vi.fn(),
+// Mock @memberjunction/core with LogError + configurable Metadata.Provider for CanRead tests.
+const { mockMetadataProvider, getImpersonationSessionMock } = vi.hoisted(() => ({
+    mockMetadataProvider: {
+        current: undefined as { EntityByName: (name: string) => { GetUserPermisions: (u: unknown) => { CanRead: boolean } } | undefined } | undefined,
+    },
+    getImpersonationSessionMock: vi.fn(() => null),
 }));
 
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
+    return {
+        ...actual,
+        LogError: vi.fn(),
+        Metadata: {
+            get Provider() {
+                return mockMetadataProvider.current;
+            },
+        },
+    };
+});
+
+vi.mock('../../auth/impersonationGuard.js', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../../auth/impersonationGuard.js')>();
+    return {
+        ...actual,
+        GetImpersonationSession: (...args: unknown[]) => getImpersonationSessionMock(...args),
+    };
+});
+
+import type { UserInfo } from '@memberjunction/core';
 import {
     INTEGRATION_PROGRESS_TOPIC,
+    IntegrationProgressResolver,
     IntegrationProgressTopicForKind,
     BuildIntegrationProgressNotification,
     MatchesIntegrationSubscription,
     PublishIntegrationProgress,
     type IntegrationProgressNotification,
+    type IntegrationProgressTopicPayload,
     type PublishIntegrationProgressArgs,
 } from '../IntegrationProgressResolver';
+import { IsRefusedToImpersonationSessions, IsRefusedToScopeLimitedPrincipals } from '../../auth/scopeLimitedAccess.js';
+import type { AppContext } from '../../types.js';
+
+const ALICE_ID = '11111111-1111-4111-8111-111111111111';
+const BOB_ID = '22222222-2222-4222-8222-222222222222';
+const ADMIN_ID = '33333333-3333-4333-8333-333333333333';
+
+const ALICE_USER = { ID: ALICE_ID, Email: 'alice@example.com', Type: 'User' } as UserInfo;
+const BOB_USER = { ID: BOB_ID, Email: 'bob@example.com', Type: 'User' } as UserInfo;
+const OWNER_USER = { ID: ADMIN_ID, Email: 'owner@example.com', Type: 'Owner' } as UserInfo;
+
+function makeSubContext(
+    user: UserInfo | undefined,
+    options: { canReadRuns?: boolean; isSystemUser?: boolean } = {},
+): AppContext {
+    const canRead = options.canReadRuns ?? true;
+    const provider = {
+        EntityByName: (name: string) =>
+            name === 'MJ: Company Integration Runs'
+                ? { GetUserPermisions: () => ({ CanRead: canRead }) }
+                : undefined,
+    };
+    return {
+        providers: [{ provider, type: 'Read-Only' }],
+        userPayload: user || options.isSystemUser
+            ? { email: user?.Email ?? 'system@example.com', userRecord: user, isSystemUser: options.isSystemUser }
+            : undefined,
+    } as unknown as AppContext;
+}
 
 const baseArgs = (overrides: Partial<PublishIntegrationProgressArgs> = {}): PublishIntegrationProgressArgs => ({
     RunID: 'run-1',
@@ -107,32 +163,87 @@ describe('BuildIntegrationProgressNotification', () => {
 });
 
 describe('MatchesIntegrationSubscription', () => {
-    it('matches everything when no args are supplied', () => {
-        expect(MatchesIntegrationSubscription(baseNotification(), {})).toBe(true);
+    beforeEach(() => {
+        getImpersonationSessionMock.mockReturnValue(null);
+        mockMetadataProvider.current = undefined;
     });
 
-    it('filters by runID', () => {
+    it('fails closed when no scoping args are supplied (blocks global firehose)', () => {
+        const ctx = makeSubContext(ALICE_USER);
+        expect(MatchesIntegrationSubscription(baseNotification(), {}, ctx)).toBe(false);
+        expect(MatchesIntegrationSubscription(baseNotification(), { runID: '   ' }, ctx)).toBe(false);
+    });
+
+    it('filters by runID for an authorized user', () => {
         const n = baseNotification();
-        expect(MatchesIntegrationSubscription(n, { runID: 'run-1' })).toBe(true);
-        expect(MatchesIntegrationSubscription(n, { runID: 'run-2' })).toBe(false);
+        const ctx = makeSubContext(ALICE_USER);
+        expect(MatchesIntegrationSubscription(n, { runID: 'run-1' }, ctx)).toBe(true);
+        expect(MatchesIntegrationSubscription(n, { runID: 'run-2' }, ctx)).toBe(false);
     });
 
-    it('filters by companyIntegrationID', () => {
-        const n = baseNotification();
-        expect(MatchesIntegrationSubscription(n, { companyIntegrationID: 'ci-1' })).toBe(true);
-        expect(MatchesIntegrationSubscription(n, { companyIntegrationID: 'ci-2' })).toBe(false);
+    it('filters by companyIntegrationID (including multi-connector CompanyIntegrationIDs array)', () => {
+        const n: IntegrationProgressTopicPayload = {
+            ...baseNotification(),
+            CompanyIntegrationIDs: ['ci-1', 'ci-extra'],
+        };
+        const ctx = makeSubContext(ALICE_USER);
+        expect(MatchesIntegrationSubscription(n, { companyIntegrationID: 'ci-1' }, ctx)).toBe(true);
+        expect(MatchesIntegrationSubscription(n, { companyIntegrationID: 'ci-extra' }, ctx)).toBe(true);
+        expect(MatchesIntegrationSubscription(n, { companyIntegrationID: 'ci-2' }, ctx)).toBe(false);
     });
 
-    it('filters by topic', () => {
+    it('filters by topic for an authorized user', () => {
         const n = baseNotification({ Topic: 'Sync' });
-        expect(MatchesIntegrationSubscription(n, { topic: 'Sync' })).toBe(true);
-        expect(MatchesIntegrationSubscription(n, { topic: 'RSU' })).toBe(false);
+        const ctx = makeSubContext(ALICE_USER);
+        expect(MatchesIntegrationSubscription(n, { topic: 'Sync' }, ctx)).toBe(true);
+        expect(MatchesIntegrationSubscription(n, { topic: 'RSU' }, ctx)).toBe(false);
     });
 
     it('requires all supplied filters to match', () => {
         const n = baseNotification();
-        expect(MatchesIntegrationSubscription(n, { runID: 'run-1', topic: 'Sync', companyIntegrationID: 'ci-1' })).toBe(true);
-        expect(MatchesIntegrationSubscription(n, { runID: 'run-1', topic: 'RSU' })).toBe(false);
+        const ctx = makeSubContext(ALICE_USER);
+        expect(MatchesIntegrationSubscription(n, { runID: 'run-1', topic: 'Sync', companyIntegrationID: 'ci-1' }, ctx)).toBe(true);
+        expect(MatchesIntegrationSubscription(n, { runID: 'run-1', topic: 'RSU' }, ctx)).toBe(false);
+    });
+
+    it('fails closed when context/user is missing, scope-limited, impersonating, or lacks CanRead on Company Integration Runs', () => {
+        const n = baseNotification();
+        expect(MatchesIntegrationSubscription(n, { runID: 'run-1' }, undefined)).toBe(false);
+        expect(MatchesIntegrationSubscription(n, { runID: 'run-1' }, makeSubContext(undefined))).toBe(false);
+        expect(MatchesIntegrationSubscription(n, { runID: 'run-1' }, makeSubContext(ALICE_USER, { canReadRuns: false }))).toBe(false);
+
+        const anonUser = { ...ALICE_USER, IsMagicLinkAnonymous: true } as UserInfo;
+        expect(MatchesIntegrationSubscription(n, { runID: 'run-1' }, makeSubContext(anonUser))).toBe(false);
+
+        getImpersonationSessionMock.mockReturnValueOnce({ isImpersonating: true });
+        expect(MatchesIntegrationSubscription(n, { runID: 'run-1' }, makeSubContext(ALICE_USER))).toBe(false);
+    });
+
+    it('enforces OwnerUserID scoping while allowing the run owner, Owner/admin, and System user', () => {
+        const ownedPayload: IntegrationProgressTopicPayload = {
+            ...baseNotification(),
+            OwnerUserID: ALICE_ID,
+        };
+        expect(MatchesIntegrationSubscription(ownedPayload, { runID: 'run-1' }, makeSubContext(ALICE_USER))).toBe(true);
+        expect(MatchesIntegrationSubscription(ownedPayload, { runID: 'run-1' }, makeSubContext(BOB_USER))).toBe(false);
+        expect(MatchesIntegrationSubscription(ownedPayload, { runID: 'run-1' }, makeSubContext(OWNER_USER))).toBe(true);
+        expect(MatchesIntegrationSubscription(ownedPayload, { runID: 'run-1' }, makeSubContext(undefined, { isSystemUser: true }))).toBe(true);
+    });
+
+    it('registers @RefuseScopeLimitedPrincipals and @RefuseImpersonationSessions and strips internal fields on GraphQL return', () => {
+        expect(IsRefusedToScopeLimitedPrincipals(IntegrationProgressResolver, 'IntegrationProgress')).toBe(true);
+        expect(IsRefusedToImpersonationSessions(IntegrationProgressResolver, 'IntegrationProgress')).toBe(true);
+
+        const resolver = new IntegrationProgressResolver();
+        const topicPayload: IntegrationProgressTopicPayload = {
+            ...baseNotification(),
+            OwnerUserID: ALICE_ID,
+            CompanyIntegrationIDs: ['ci-1'],
+        };
+        const emitted = resolver.IntegrationProgress(topicPayload, 'run-1');
+        expect('OwnerUserID' in emitted).toBe(false);
+        expect('CompanyIntegrationIDs' in emitted).toBe(false);
+        expect(emitted).toEqual(baseNotification());
     });
 });
 

@@ -98,6 +98,8 @@ import {
   ClearInboxRecipientSearchCache,
   SearchInboxRecipients,
 } from './inbox-recipient-search.js';
+import { ClearTeamsChannelsDiscoveryCache } from '../registries/teams-channels-provider.js';
+import { GetSharedInboxCalendarService } from './inbox-calendar-service.js';
 import {
   AgentUserPolicyEngine,
   BOUND_APPROVAL_REQUEST_CONSUME_OPERATION,
@@ -1737,6 +1739,36 @@ function canUserAccessInboxAccount(user: UserInfo, account: MJInboxAccountEntity
 }
 
 /**
+ * Shared-mailbox administration & destructive-action predicate (`F-31`):
+ * restricts config edits (`UpdateAccountSyncPolicy`, `UpdateChannelSubscription`) and
+ * irreversible shared-mailbox deletions (`PermanentDeleteThread`, `EmptyTrash`) on `Org Shared`
+ * accounts to Inbox administrators (`isInboxAdmin`) or explicit manager-level grants
+ * (`SyncPolicyJSON.ManagerUserIDs` / `SyncPolicyJSON.ManagerRoleIDs`). Regular read/send
+ * grantees (`AuthorizedUserIDs` / `AuthorizedRoleIDs`) are NOT managers.
+ */
+function canManageSharedInboxAccount(user: UserInfo, account: MJInboxAccountEntity): boolean {
+  if (account.OwnerUserID && UUIDsEqual(account.OwnerUserID, user.ID)) return true;
+  if (isInboxAdmin(user)) return true;
+  if (account.AccountScope !== 'Org Shared') return false;
+  const policy = parseJsonObject(account.SyncPolicyJSON);
+  const managerUsers = new UUIDSet(
+    Array.isArray(policy.ManagerUserIDs)
+      ? policy.ManagerUserIDs.filter((id): id is string => typeof id === 'string')
+      : [],
+  );
+  if (managerUsers.Has(user.ID)) {
+    return true;
+  }
+  const managerRoles = new UUIDSet(
+    Array.isArray(policy.ManagerRoleIDs)
+      ? policy.ManagerRoleIDs.filter((id): id is string => typeof id === 'string')
+      : [],
+  );
+  const userRoles = user.UserRoles?.map((r) => r.RoleID) ?? [];
+  return userRoles.some((rid) => managerRoles.Has(rid));
+}
+
+/**
  * Core orchestration service for the MemberJunction Unified Inbox v3 Primitive.
  * All data operations run strictly under the calling `UserInfo` (principal-scoped RLS/FLS).
  */
@@ -2518,11 +2550,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (!msg) {
       return { Success: false, ErrorMessage: 'Message not found or access denied.' };
     }
-    const threadAccess = await this.LoadAccessibleThread(provider, user, msg.ThreadID);
-    if (!threadAccess) {
-      return { Success: false, ErrorMessage: 'Thread not found or access denied.' };
+    // Security (F-17): Enforce #8324 agent binding and thread driver access on the parent thread.
+    const threadAccess = await this.loadThreadWithAgentBinding(
+      provider,
+      user,
+      msg.ThreadID,
+      AgentExecutionContext.Instance.ActiveAgentID,
+    );
+    if (threadAccess.Status !== 'ok') {
+      return {
+        Success: false,
+        ErrorMessage:
+          threadAccess.Status === 'not_bound'
+            ? threadAccess.Denial.ErrorMessage
+            : 'Thread not found or access denied.',
+      };
     }
-    const account = await this.loadAccount(provider, user, msg.AccountID);
+    const account = threadAccess.Account ?? (await this.loadAccount(provider, user, msg.AccountID));
     if (!account) {
       return { Success: false, ErrorMessage: 'Inbox account not found or access denied.' };
     }
@@ -2530,6 +2574,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (!channelType || !channelType.IsActive) {
       return { Success: false, ErrorMessage: 'Channel type not found or inactive.' };
     }
+
+    // Security (F-17): Enforce field-level security before reading AttachmentsJSON / BodyHTML / MetadataJSON.
+    const msgDeniedFields = this.getDeniedReadFields(provider, user, 'MJ: Inbox Messages');
+    if (msgDeniedFields.has('attachmentsjson')) {
+      return { Success: false, ErrorMessage: 'Attachment access is denied by field-level security.' };
+    }
+    const safeMetadataJson = msgDeniedFields.has('metadatajson') ? null : (msg.MetadataJSON ?? null);
 
     // Verify the requested attachment belongs to this persisted message (exact AttachmentID or inline cid:<contentId>).
     const storedAttachments = this.parsePersistedAttachments(msg.AttachmentsJSON);
@@ -2552,7 +2603,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       if (!isCidLookup || !normalizedRequestedCid) {
         return { Success: false, ErrorMessage: 'Attachment not found on this message.' };
       }
-      if (!messageBodyReferencesCid(msg.BodyHTML, normalizedRequestedCid)) {
+      if (msgDeniedFields.has('bodyhtml') || !messageBodyReferencesCid(msg.BodyHTML, normalizedRequestedCid)) {
         return { Success: false, ErrorMessage: 'Inline attachment not referenced by this message.' };
       }
       try {
@@ -2592,7 +2643,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             ProviderMessageID: msg.ProviderMessageID,
             AttachmentID: matched.AttachmentKey,
             Attachment: matched.Metadata,
-            MetadataJSON: msg.MetadataJSON ?? null,
+            MetadataJSON: safeMetadataJson,
           },
         );
         let safeResult: InboxAttachmentContentResult = thumbRes;
@@ -2634,7 +2685,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           ProviderMessageID: msg.ProviderMessageID,
           AttachmentID: matched.AttachmentKey,
           Attachment: matched.Metadata,
-          MetadataJSON: msg.MetadataJSON ?? null,
+          MetadataJSON: safeMetadataJson,
         },
       );
       if (isCidLookup && fetched.Success && !isSafeInlineCidImageMime(fetched.ContentType || matched.ContentType)) {
@@ -3268,30 +3319,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     user: UserInfo,
     messageId: string,
   ): Promise<MJInboxMessageEntity | null> {
-    const rv = RunView.FromMetadataProvider(provider);
-    const ownRes = await rv.RunView<MJInboxMessageEntity>(
-      {
-        EntityName: 'MJ: Inbox Messages',
-        ExtraFilter: `ID = '${EscapeSQLString(messageId)}'`,
-        MaxRows: 1,
-        ResultType: 'entity_object',
-      },
-      user,
-    );
-    if (ownRes.Success && ownRes.Results[0]) {
-      return ownRes.Results[0];
-    }
-    const sysUser = await this.resolveSystemUser(provider, user);
-    const sysRes = await rv.RunView<MJInboxMessageEntity>(
-      {
-        EntityName: 'MJ: Inbox Messages',
-        ExtraFilter: `ID = '${EscapeSQLString(messageId)}'`,
-        MaxRows: 1,
-        ResultType: 'entity_object',
-      },
-      sysUser,
-    );
-    return sysRes.Success && sysRes.Results[0] ? sysRes.Results[0] : null;
+    // Security (F-17): Route through loadAccessibleMessage so CanRead, private draft exclusion,
+    // non-shared owner verification, and #8324 agent binding checks all execute fail-closed.
+    return this.loadAccessibleMessage(provider, user, messageId, true);
   }
 
   private async executeSerializedToggleMessageReaction(
@@ -3312,20 +3342,31 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       return { Success: false, MessageID: messageId, Reactions: [], ErrorMessage: 'Message not found.' };
     }
 
-    const accessResult = await this.loadAccessibleThreadWithStatus(provider, user, msg.ThreadID, true);
+    // Security (F-17): Route through loadThreadWithAgentBinding and enforce FLS on MetadataJSON.
+    const accessResult = await this.loadThreadWithAgentBinding(
+      provider,
+      user,
+      msg.ThreadID,
+      AgentExecutionContext.Instance.ActiveAgentID,
+      true,
+    );
     if (accessResult.Status !== 'ok') {
       return {
         Success: false,
         MessageID: messageId,
         Reactions: [],
-        ...(accessResult.Status === 'scope_restricted'
+        ...(accessResult.Status === 'not_bound'
           ? {
-              ErrorCode: INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE,
-              ErrorMessage: accessResult.ErrorMessage,
+              ErrorMessage: accessResult.Denial.ErrorMessage,
             }
-          : {
-              ErrorMessage: 'Message thread is not accessible to caller.',
-            }),
+          : accessResult.ScopeRestricted
+            ? {
+                ErrorCode: INBOX_CONVERSATION_SCOPE_RESTRICTED_ERROR_CODE,
+                ErrorMessage: accessResult.ErrorMessage,
+              }
+            : {
+                ErrorMessage: 'Message thread is not accessible to caller.',
+              }),
       };
     }
     const access = accessResult;
@@ -3337,7 +3378,17 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ErrorMessage: 'Message account mismatch with accessible thread.',
       };
     }
-    const account = await this.loadAccount(provider, user, msg.AccountID);
+    const msgDeniedRead = this.getDeniedReadFields(provider, user, 'MJ: Inbox Messages');
+    const msgDeniedUpdate = this.getDeniedUpdateFields(provider, user, 'MJ: Inbox Messages');
+    if (msgDeniedRead.has('metadatajson') || msgDeniedUpdate.has('metadatajson')) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        Reactions: [],
+        ErrorMessage: 'Message reaction metadata is restricted by field-level security.',
+      };
+    }
+    const account = access.Account ?? (await this.loadAccount(provider, user, msg.AccountID));
     if (!account || !account.IsActive) {
       return { Success: false, MessageID: messageId, Reactions: [], ErrorMessage: 'Inbox account not found or inactive.' };
     }
@@ -3531,21 +3582,42 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (!msg) {
       return { Success: false, MessageID: messageId, PropagatedToSource: false, ErrorMessage: 'Message not found.' };
     }
-    const access = await this.LoadAccessibleThread(provider, user, msg.ThreadID, true);
-    if (!access) {
+    // Security (F-17): Route through loadThreadWithAgentBinding and enforce FLS on MetadataJSON.
+    const gated = await this.loadThreadWithAgentBinding(
+      provider,
+      user,
+      msg.ThreadID,
+      AgentExecutionContext.Instance.ActiveAgentID,
+      true,
+    );
+    if (gated.Status !== 'ok') {
       return {
         Success: false,
         MessageID: messageId,
         PropagatedToSource: false,
-        ErrorMessage: 'Message thread is not accessible to caller.',
+        ErrorMessage:
+          gated.Status === 'not_bound'
+            ? gated.Denial.ErrorMessage
+            : 'Message thread is not accessible to caller.',
       };
     }
+    const access = gated;
     if (!UUIDsEqual(msg.AccountID, access.Thread.AccountID)) {
       return {
         Success: false,
         MessageID: messageId,
         PropagatedToSource: false,
         ErrorMessage: 'Message account mismatch with accessible thread.',
+      };
+    }
+    const msgDeniedRead = this.getDeniedReadFields(provider, user, 'MJ: Inbox Messages');
+    const msgDeniedUpdate = this.getDeniedUpdateFields(provider, user, 'MJ: Inbox Messages');
+    if (msgDeniedRead.has('metadatajson') || msgDeniedUpdate.has('metadatajson')) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        PropagatedToSource: false,
+        ErrorMessage: 'Meeting invitation metadata is restricted by field-level security.',
       };
     }
     if (msg.IsDraft) {
@@ -3900,7 +3972,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       return { Success: false, AccountID: input.AccountID, ErrorMessage: 'Inbox account not found.' };
     }
     const isOwner = Boolean(account.OwnerUserID && UUIDsEqual(account.OwnerUserID, user.ID));
-    const canManageShared = account.AccountScope === 'Org Shared' && this.canSendFromAccount(user, account);
+    const canManageShared = account.AccountScope === 'Org Shared' && canManageSharedInboxAccount(user, account);
     if (!isOwner && !canManageShared) {
       return {
         Success: false,
@@ -4060,7 +4132,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       return { Success: false, AccountID: input.AccountID, ErrorMessage: 'Inbox account not found.' };
     }
     const isOwner = Boolean(account.OwnerUserID && UUIDsEqual(account.OwnerUserID, user.ID));
-    const canManageShared = account.AccountScope === 'Org Shared' && this.canSendFromAccount(user, account);
+    const canManageShared = account.AccountScope === 'Org Shared' && canManageSharedInboxAccount(user, account);
     if (!isOwner && !canManageShared) {
       return {
         Success: false,
@@ -14178,6 +14250,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }> {
     ClearInboxRecipientSearchCache();
     ClearInboxPersonProfileCache(input.RevokedRoleID ? undefined : user.ID);
+    ClearTeamsChannelsDiscoveryCache();
+    GetSharedInboxCalendarService().ClearAuthorizedCalendarCache();
     const errors: string[] = [];
     const semanticService = GetInboxSemanticVectorService();
     semanticService.InvalidateUserRevocationCaches(user.ID);
@@ -14759,6 +14833,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (!access.Allowed) {
       return { Allowed: false, Snapshots: [], Reason: access.Reason || 'Access denied to target record.' };
     }
+    // Security (F-37): Require caller CanRead on MJ: Inbox Entity Links, exclude Retracted/Dismissed
+    // snapshots, and project each link through FLS before wire egress.
+    if (!this.canReadEntity(provider, user, 'MJ: Inbox Entity Links')) {
+      return { Allowed: false, Snapshots: [], Reason: 'Caller lacks read permission on Inbox Entity Links.' };
+    }
 
     const systemUser = await this.resolveSystemUser(provider, user);
     const rv = RunView.FromMetadataProvider(provider);
@@ -14768,7 +14847,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ExtraFilter:
           `TargetEntityID = '${EscapeSQLString(targetEntityId)}' AND ` +
           `TargetRecordID = '${EscapeSQLString(targetRecordId)}' AND ` +
-          `LinkKind = 'Shared Snapshot'`,
+          `LinkKind = 'Shared Snapshot' AND ` +
+          `State NOT IN ('Retracted', 'Dismissed')`,
         OrderBy: 'PromotedAt DESC',
         ResultType: 'entity_object',
       },
@@ -14778,7 +14858,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       return { Allowed: false, Snapshots: [], Reason: res.ErrorMessage || 'Failed to load snapshots.' };
     }
 
-    const sinkIds = [...new Set(res.Results.map((l) => l.PromotionSinkID).filter((id): id is string => Boolean(id)))];
+    const activeLinks = res.Results.filter(
+      (link) => link.State !== 'Retracted' && link.State !== 'Dismissed',
+    );
+    const sinkIds = [...new Set(activeLinks.map((l) => l.PromotionSinkID).filter((id): id is string => Boolean(id)))];
     const sinkById = new UUIDMap<Pick<MJInboxPromotionSinkEntity, 'ID' | 'DriverClass' | 'DisplayName'>>();
     if (sinkIds.length > 0) {
       const sinkRes = await rv.RunView<Pick<MJInboxPromotionSinkEntity, 'ID' | 'DriverClass' | 'DisplayName'>>(
@@ -14797,25 +14880,51 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
     }
 
+    const linkEntityInfo = provider.EntityByName('MJ: Inbox Entity Links');
     const threadAccessCache = new UUIDMap<boolean>();
     const snapshots: SharedSnapshotSummary[] = [];
-    for (const link of res.Results) {
+    for (const link of activeLinks) {
       let canAccessThread = threadAccessCache.Get(link.ThreadID);
       if (canAccessThread === undefined) {
         const accessCheck = await this.LoadAccessibleThread(provider, user, link.ThreadID);
         canAccessThread = Boolean(accessCheck);
         threadAccessCache.Set(link.ThreadID, canAccessThread);
       }
+      let rawLink: Record<string, unknown>;
+      if (typeof link.GetAll === 'function') {
+        // fls-guard: immediately projected for the caller via ProjectEntityValuesForUser below
+        rawLink = link.GetAll();
+      } else {
+        rawLink = { ...link } as unknown as Record<string, unknown>;
+      }
+      const projected = (
+        linkEntityInfo ? ProjectEntityValuesForUser(provider, linkEntityInfo, rawLink, user) : rawLink
+      ) ?? rawLink;
       const sink = link.PromotionSinkID ? sinkById.Get(link.PromotionSinkID) : undefined;
+      const projectedRedactedText =
+        typeof projected['RedactedSnapshotText'] === 'string' ? projected['RedactedSnapshotText'] : null;
+      const projectedWarningsJson =
+        typeof projected['PreflightWarningsJSON'] === 'string' ? projected['PreflightWarningsJSON'] : null;
+      const projectedRedactionsJson =
+        typeof projected['RedactionsJSON'] === 'string' ? projected['RedactionsJSON'] : null;
+      const projectedSinkRecordId =
+        typeof projected['SinkRecordID'] === 'string' ? projected['SinkRecordID'] : null;
+      const rawPromotedAt = projected['PromotedAt'];
+      const promotedAtIso =
+        rawPromotedAt instanceof Date
+          ? rawPromotedAt.toISOString()
+          : typeof rawPromotedAt === 'string' && rawPromotedAt.trim()
+            ? new Date(rawPromotedAt).toISOString()
+            : null;
       snapshots.push({
         LinkID: link.ID,
         TargetEntityID: link.TargetEntityID,
         TargetRecordID: link.TargetRecordID,
-        RedactedSnapshotText: link.RedactedSnapshotText ?? null,
-        PreflightWarningsJSON: link.PreflightWarningsJSON ?? null,
-        PromotedAt: link.PromotedAt ? new Date(link.PromotedAt).toISOString() : null,
-        SinkRecordID: link.SinkRecordID ?? null,
-        RedactionCount: countAppliedRedactions(link.RedactionsJSON),
+        RedactedSnapshotText: projectedRedactedText,
+        PreflightWarningsJSON: projectedWarningsJson,
+        PromotedAt: promotedAtIso,
+        SinkRecordID: projectedSinkRecordId,
+        RedactionCount: countAppliedRedactions(projectedRedactionsJson),
         SinkDriverClass: sink?.DriverClass ?? null,
         SinkDisplayName: sink?.DisplayName ?? null,
         AccessibleThreadID: canAccessThread ? link.ThreadID : null,
@@ -19804,7 +19913,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     user: UserInfo,
     threadId: string,
   ): Promise<{ Allowed: boolean; ErrorMessage?: string }> {
-    const gated = await this.loadThreadWithAgentBinding(provider, user, threadId, undefined);
+    const gated = await this.loadThreadWithAgentBinding(
+      provider,
+      user,
+      threadId,
+      AgentExecutionContext.Instance.ActiveAgentID,
+    );
     if (gated.Status === 'not_found') {
       return { Allowed: false, ErrorMessage: 'Thread not found.' };
     }
@@ -19857,7 +19971,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (!this.canUpdateEntity(provider, user, 'MJ: Inbox Threads')) {
       return { Success: false, ErrorMessage: 'Caller lacks update permission on Inbox Threads.' };
     }
-    const gated = await this.loadThreadWithAgentBinding(provider, user, threadId, undefined);
+    const gated = await this.loadThreadWithAgentBinding(
+      provider,
+      user,
+      threadId,
+      AgentExecutionContext.Instance.ActiveAgentID,
+    );
     if (gated.Status === 'not_found') {
       return { Success: false, ErrorMessage: 'Thread not found.' };
     }
@@ -19934,7 +20053,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (!this.canUpdateEntity(provider, user, 'MJ: Inbox Threads')) {
       return { Success: false, ErrorMessage: 'Caller lacks update permission on Inbox Threads.' };
     }
-    const gated = await this.loadThreadWithAgentBinding(provider, user, threadId, undefined);
+    const gated = await this.loadThreadWithAgentBinding(
+      provider,
+      user,
+      threadId,
+      AgentExecutionContext.Instance.ActiveAgentID,
+    );
     if (gated.Status === 'not_found') {
       return { Success: false, ErrorMessage: 'Thread not found.' };
     }
@@ -20003,14 +20127,29 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (!this.canUpdateEntity(provider, user, 'MJ: Inbox Threads')) {
       return { Success: false, ErrorMessage: 'Caller lacks update permission on Inbox Threads.' };
     }
-    const gated = await this.loadThreadWithAgentBinding(provider, user, threadId, undefined);
+    const gated = await this.loadThreadWithAgentBinding(
+      provider,
+      user,
+      threadId,
+      AgentExecutionContext.Instance.ActiveAgentID,
+    );
     if (gated.Status === 'not_found') {
       return { Success: false, ErrorMessage: 'Thread not found.' };
     }
     if (gated.Status === 'not_bound') {
       return { Success: false, ErrorMessage: gated.Denial.ErrorMessage };
     }
-    const { Thread: thread, IsSharedGrant } = gated;
+    const { Thread: thread, IsSharedGrant, Account: gatedAccount } = gated;
+    if (gatedAccount?.AccountScope === 'Org Shared' || IsSharedGrant) {
+      // Security (F-31): Permanent deletion on an Org Shared account requires admin or manager grant.
+      if (!gatedAccount || !canManageSharedInboxAccount(user, gatedAccount)) {
+        return {
+          Success: false,
+          ErrorMessage:
+            'Only Inbox administrators or shared-mailbox managers may permanently delete threads from an Org Shared account.',
+        };
+      }
+    }
     const caps = await this.ResolveCapabilitiesForThread(provider, user, thread);
     if (!caps || (!caps.SupportsTrash && !caps.SupportsDelete)) {
       return { Success: false, ErrorMessage: 'Permanent deletion is not supported by this channel provider.' };
@@ -20102,6 +20241,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     for (const acct of channelsData.Accounts) {
       if (!acct.IsActive) continue;
       if (acct.AgentID && !filters.AccountID) continue;
+      // Security (F-31): Exclude Org Shared accounts from unscoped EmptyTrash sweeps.
+      if (filters.RequireEmptyTrash && !filters.AccountID && acct.AccountScope === 'Org Shared') continue;
       if (filters.AccountID && !UUIDsEqual(acct.ID, filters.AccountID)) continue;
       if (filters.ChannelTypeID && !UUIDsEqual(acct.ChannelTypeID, filters.ChannelTypeID)) continue;
       const channelType = channelById.Get(acct.ChannelTypeID);
@@ -20244,11 +20385,28 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       };
     }
 
-    const eligible = await this.resolveTrashCapableAccounts(provider, user, {
+    const eligibleRaw = await this.resolveTrashCapableAccounts(provider, user, {
       AccountID: filters.AccountID,
       ChannelTypeID: filters.ChannelTypeID,
       RequireEmptyTrash: true,
     });
+    // Security (F-31): Restrict EmptyTrash on Org Shared accounts to admins or manager-level grants.
+    const unauthorizedShared = eligibleRaw.filter(
+      ({ Account }) => Account.AccountScope === 'Org Shared' && !canManageSharedInboxAccount(user, Account),
+    );
+    if (filters.AccountID && unauthorizedShared.length > 0) {
+      return {
+        Success: false,
+        DeletedCount: 0,
+        ProviderDeletedCount: 0,
+        EmptiedAccounts: [],
+        ErrorMessage:
+          'Only Inbox administrators or shared-mailbox managers may empty Deleted items on an Org Shared account.',
+      };
+    }
+    const eligible = eligibleRaw.filter(
+      ({ Account }) => Account.AccountScope !== 'Org Shared' || canManageSharedInboxAccount(user, Account),
+    );
     if (eligible.length === 0) {
       return {
         Success: false,
@@ -24986,11 +25144,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       if (authorized.Status !== 'ok') {
         return { Status: 'not_found' };
       }
-      const account = (await this.loadAccount(provider, user, authorized.Thread.AccountID)) ?? authorized.Account;
+      // Security (F-15): Never fall back to `authorized.Account` when caller-authorized account lookup fails.
+      const inScopedBgSync = isActiveBackgroundSyncPrincipalScope(user.ID, authorized.Thread.AccountID);
+      const accountRes = await this.loadAccountWithStatus(
+        provider,
+        user,
+        authorized.Thread.AccountID,
+        inScopedBgSync,
+      );
+      const account = accountRes.Status === 'found' ? accountRes.Account : null;
+      if (!account) {
+        return { Status: 'not_found' };
+      }
       if (trustedAgentId && trustedAgentId.trim()) {
-        if (!account) {
-          return { Status: 'not_found' };
-        }
         const gate = await EvaluateSingleInboxAccountBinding(provider, user, account, trustedAgentId);
         if (gate.Allowed === false) {
           return { Status: 'not_bound', Denial: gate.Denial };
@@ -25000,7 +25166,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         provider,
         user,
         authorized.Thread,
-        account ?? authorized.Account,
+        account,
         authorized.SystemUser,
       );
       if (!driverVerdict.Allowed) {
@@ -26408,6 +26574,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     type SummaryMessageRow = Pick<
       MJInboxMessageEntity,
       | 'ThreadID'
+      | 'OwnerUserID'
       | 'Direction'
       | 'SourceChannelKind'
       | 'SenderName'
@@ -26443,6 +26610,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       'OutboxState',
     ].filter((f) => !deniedMsgFields.has(f.toLowerCase())) as Array<keyof SummaryMessageRow>;
 
+    const sharedSummaryFields: Array<keyof SummaryMessageRow> = Array.from(
+      new Set<keyof SummaryMessageRow>([...allSummaryFields, 'OwnerUserID', 'IsDraft']),
+    );
+
     const narrowSenderFields: Array<keyof SummaryMessageRow> = (
       [
         'ThreadID',
@@ -26456,6 +26627,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         'OutboxState',
       ] as Array<keyof SummaryMessageRow>
     ).filter((f) => !deniedMsgFields.has(f.toLowerCase()));
+    const sharedNarrowSenderFields: Array<keyof SummaryMessageRow> = Array.from(
+      new Set<keyof SummaryMessageRow>([...narrowSenderFields, 'OwnerUserID', 'IsDraft']),
+    );
     const MAX_NARROW_FALLBACK_ROWS = 2000; // bounds narrow sender backfill query even on very long threads
     const NARROW_ROWS_PER_MISSING_THREAD = 20; // captures latest messages per truncated thread safely
 
@@ -26504,11 +26678,14 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
       if (sharedThreadIds.length > 0) {
         const systemUser = await this.resolveSystemUser(provider, user);
+        const draftVisibilityFilter = `(IsDraft = 0 OR OwnerUserID = '${EscapeSQLString(user.ID)}')`;
+        const isVisibleSharedSummaryRow = (r: SummaryMessageRow): boolean =>
+          !r.IsDraft || Boolean(r.OwnerUserID && UUIDsEqual(r.OwnerUserID, user.ID));
         const res = await rv.RunView<SummaryMessageRow>(
           {
             EntityName: 'MJ: Inbox Messages',
-            Fields: allSummaryFields,
-            ExtraFilter: `ThreadID IN (${sharedThreadIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
+            Fields: sharedSummaryFields,
+            ExtraFilter: `ThreadID IN (${sharedThreadIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')}) AND ${draftVisibilityFilter}`,
             OrderBy: summaryOrderByShared,
             ResultType: 'simple',
           },
@@ -26516,7 +26693,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         );
         const msgEntity = provider.EntityByName('MJ: Inbox Messages');
         if (res.Success) {
-          const projected = res.Results.map(
+          // Security (F-17): Exclude other shared-mailbox members' private drafts before FLS projection.
+          const visibleRows = res.Results.filter(isVisibleSharedSummaryRow);
+          const projected = visibleRows.map(
             (r) =>
               (ProjectEntityValuesForUser(provider, msgEntity, r as Record<string, unknown>, user) ??
                 r) as SummaryMessageRow,
@@ -26528,8 +26707,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           const backfill = await rv.RunView<SummaryMessageRow>(
             {
               EntityName: 'MJ: Inbox Messages',
-              Fields: narrowSenderFields,
-              ExtraFilter: `ThreadID IN (${missingSharedIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
+              Fields: sharedNarrowSenderFields,
+              ExtraFilter: `ThreadID IN (${missingSharedIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')}) AND ${draftVisibilityFilter}`,
               OrderBy: summaryOrderBySharedDesc,
               MaxRows: Math.min(MAX_NARROW_FALLBACK_ROWS, missingSharedIds.length * NARROW_ROWS_PER_MISSING_THREAD),
               ResultType: 'simple',
@@ -26537,7 +26716,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             systemUser,
           );
           if (backfill.Success) {
-            const projected = backfill.Results.map(
+            const visibleBackfill = backfill.Results.filter(isVisibleSharedSummaryRow);
+            const projected = visibleBackfill.map(
               (r) =>
                 (ProjectEntityValuesForUser(provider, msgEntity, r as Record<string, unknown>, user) ??
                   r) as SummaryMessageRow,
@@ -28459,6 +28639,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (!owned && !inScopedBgSync) {
       return { Status: 'not_found' };
     }
+    // Security (F-15): Enforce account.OwnerUserID === user.ID for non-'Org Shared' accounts.
+    if (!inScopedBgSync && (!account.OwnerUserID || !UUIDsEqual(account.OwnerUserID, user.ID))) {
+      return { Status: 'not_found' };
+    }
     return { Status: 'ok', Thread: owned ?? thread, IsSharedGrant: Boolean(!owned && inScopedBgSync), Account: account, SystemUser: systemUser };
   }
 
@@ -28892,6 +29076,11 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     messageId: string,
     bypassCache: boolean = false,
   ): Promise<MJInboxMessageEntity | null> {
+    // Security (F-17): Require CanRead on MJ: Inbox Messages, exclude other members' private
+    // drafts, enforce non-shared account ownership, and enforce #8324 agent binding.
+    if (!this.canReadEntity(provider, user, 'MJ: Inbox Messages')) {
+      return null;
+    }
     const systemUser = await this.resolveSystemUser(provider, user);
     const rv = RunView.FromMetadataProvider(provider);
     const owned = await this.loadOwnedMessage(provider, user, messageId, bypassCache);
@@ -28912,6 +29101,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
       msg = sysRes.Results[0];
     }
+    if (msg.IsDraft && (!msg.OwnerUserID || !UUIDsEqual(msg.OwnerUserID, user.ID))) {
+      return null;
+    }
     const acctRes = await rv.RunView<MJInboxAccountEntity>(
       {
         EntityName: 'MJ: Inbox Accounts',
@@ -28926,10 +29118,21 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     }
     const account = acctRes.Results[0];
     const inScopedBgSync = isActiveBackgroundSyncPrincipalScope(user.ID, account.ID);
-    if (account.AccountScope === 'Org Shared') {
-      return this.canSendFromAccount(user, account) || inScopedBgSync ? msg : null;
+    const isAuthorizedAccount =
+      account.AccountScope === 'Org Shared'
+        ? this.canSendFromAccount(user, account) || inScopedBgSync
+        : inScopedBgSync || (Boolean(owned) && Boolean(account.OwnerUserID && UUIDsEqual(account.OwnerUserID, user.ID)));
+    if (!isAuthorizedAccount) {
+      return null;
     }
-    return owned ?? (inScopedBgSync ? msg : null);
+    const activeAgentId = AgentExecutionContext.Instance.ActiveAgentID;
+    if (activeAgentId && activeAgentId.trim()) {
+      const gate = await EvaluateSingleInboxAccountBinding(provider, user, account, activeAgentId);
+      if (gate.Allowed === false) {
+        return null;
+      }
+    }
+    return msg;
   }
 
   private async loadOwnedThread(
@@ -29010,6 +29213,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     );
     const msg = res.Success && res.Results.length > 0 ? res.Results[0] : null;
     if (!msg || !UUIDsEqual(msg.ThreadID, threadId)) {
+      return null;
+    }
+    if (msg.IsDraft && (!msg.OwnerUserID || !UUIDsEqual(msg.OwnerUserID, user.ID))) {
       return null;
     }
     return msg;

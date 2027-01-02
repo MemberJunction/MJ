@@ -17,9 +17,9 @@
   {
     "fields": {
       "Name": "UI: Own Non-Shared Inbox Rows",
-      "Description": "Restricts raw UI reads, updates, and deletes on Inbox threads and messages strictly to the owning user while excluding Org Shared accounts (which are served only through grant-checked server operations).",
-      "FilterText": "([OwnerUserID] = '{{UserID}}' AND NOT EXISTS (SELECT 1 FROM [__mj].[InboxAccount] [a] WHERE [a].[ID] = [AccountID] AND [a].[AccountScope] = N'Org Shared'))",
-      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"OwnerUserID\\\" = '{{UserID}}' AND NOT EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"InboxAccount\\\" a WHERE a.\\\"ID\\\" = \\\"AccountID\\\" AND a.\\\"AccountScope\\\" = 'Org Shared'))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+      "Description": "Restricts raw UI reads, creates, updates, and deletes on Inbox threads and messages strictly to the owning user AND an owned non-shared InboxAccount (blocks cross-account spoofing and Org Shared access).",
+      "FilterText": "([OwnerUserID] = '{{UserID}}' AND EXISTS (SELECT 1 FROM [__mj].[InboxAccount] [a] WHERE [a].[ID] = [AccountID] AND [a].[OwnerUserID] = '{{UserID}}' AND [a].[AccountScope] <> N'Org Shared'))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"OwnerUserID\\\" = '{{UserID}}' AND EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"InboxAccount\\\" a WHERE a.\\\"ID\\\" = \\\"AccountID\\\" AND a.\\\"OwnerUserID\\\" = '{{UserID}}' AND a.\\\"AccountScope\\\" <> 'Org Shared'))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
       "ID": "AD7F9CD1-A591-432E-B083-E9B66F0772FD"
@@ -43,9 +43,9 @@
   {
     "fields": {
       "Name": "UI: Own Personal Inbox Accounts Write",
-      "Description": "Restricts UI Create/Update/Delete on Inbox accounts strictly to the caller's own Personal scope rows (prevents self-promoting Org Shared or Native Virtual accounts).",
-      "FilterText": "([OwnerUserID] = '{{UserID}}' AND [AccountScope] = N'Personal')",
-      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"OwnerUserID\\\" = '{{UserID}}' AND \\\"AccountScope\\\" = 'Personal')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+      "Description": "Restricts UI Create/Update/Delete on Inbox accounts strictly to the caller's own Personal scope rows without direct CredentialID or AgentID binding (prevents Org Shared/Native Virtual self-promotion, credential hijacking, and agent-mailbox hijacking).",
+      "FilterText": "([OwnerUserID] = '{{UserID}}' AND [AccountScope] = N'Personal' AND [CredentialID] IS NULL AND [AgentID] IS NULL)",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"OwnerUserID\\\" = '{{UserID}}' AND \\\"AccountScope\\\" = 'Personal' AND \\\"CredentialID\\\" IS NULL AND \\\"AgentID\\\" IS NULL)\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
       "ID": "E29CEB13-049F-4A9C-AC16-D5DAAB4DEEF5"
@@ -73,9 +73,9 @@
   {
     "fields": {
       "Name": "UI: Own Inbox Entity Links",
-      "Description": "Restricts raw UI reads and writes of Inbox Entity Links strictly to ResolvedForUserID = '{{UserID}}' (Shared Snapshots are exposed through server operations after live target-record RLS/FLS verification).",
-      "FilterText": "[ResolvedForUserID] = '{{UserID}}'",
-      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"ResolvedForUserID\\\" = '{{UserID}}'\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+      "Description": "Restricts raw UI reads and writes of Inbox Entity Links strictly to ResolvedForUserID = '{{UserID}}' on an owned non-shared InboxThread/InboxAccount (Shared Snapshots are exposed through server operations after live target-record RLS/FLS verification).",
+      "FilterText": "([ResolvedForUserID] = '{{UserID}}' AND EXISTS (SELECT 1 FROM [__mj].[InboxThread] [t] INNER JOIN [__mj].[InboxAccount] [a] ON [a].[ID] = [t].[AccountID] WHERE [t].[ID] = [ThreadID] AND [t].[OwnerUserID] = '{{UserID}}' AND [a].[OwnerUserID] = '{{UserID}}' AND [a].[AccountScope] <> N'Org Shared'))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"ResolvedForUserID\\\" = '{{UserID}}' AND EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"InboxThread\\\" t INNER JOIN \\\"__mj\\\".\\\"InboxAccount\\\" a ON a.\\\"ID\\\" = t.\\\"AccountID\\\" WHERE t.\\\"ID\\\" = \\\"ThreadID\\\" AND t.\\\"OwnerUserID\\\" = '{{UserID}}' AND a.\\\"OwnerUserID\\\" = '{{UserID}}' AND a.\\\"AccountScope\\\" <> 'Org Shared'))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
       "ID": "38C18DD1-A2C4-416C-92A8-91237263B8F4"

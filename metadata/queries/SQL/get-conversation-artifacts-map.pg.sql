@@ -71,7 +71,11 @@ INNER JOIN __mj."vwConversations" conv ON cd."ConversationID" = conv."ID"
 WHERE cd."ConversationID" = {{ ConversationID | sqlString }}
   AND cda."Direction" = 'Output'
   AND (
-      conv."UserID" = {{ Context.UserID | sqlString }}
+      (
+          conv."UserID" = {{ Context.UserID | sqlString }}
+          AND conv."UserID" <> '273910DF-28F1-45C1-A8F8-6E9AD8E5F008'
+          AND (conv."AnchorType" IS NULL OR conv."LinkedEntityID" IS NULL OR conv."LinkedRecordID" IS NULL)
+      )
       OR (
           (conv."AnchorType" IS NULL OR conv."LinkedEntityID" IS NULL OR conv."LinkedRecordID" IS NULL)
           AND (conv."TypeID" IS NULL OR conv."TypeID" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')

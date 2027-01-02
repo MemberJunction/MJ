@@ -846,7 +846,15 @@ describe('Unified Feed & Verified Email Deduplication (Wave 1B)', () => {
           if (params.EntityName === 'MJ: AI Agent Requests') {
             return {
               Success: true,
-              Results: [{ ID: REQUEST_ID, Status: 'Approved', RespondedAt: '2026-12-31T10:05:00.000Z', Response: 'Looks good' }],
+              Results: [
+                {
+                  ID: REQUEST_ID,
+                  RequestForUserID: CALLER_ID,
+                  Status: 'Approved',
+                  RespondedAt: '2026-12-31T10:05:00.000Z',
+                  Response: 'Looks good',
+                },
+              ],
             };
           }
           return { Success: true, Results: [] };

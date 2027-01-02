@@ -17,6 +17,8 @@ export * from './custom/MJConversationDetailEntityServer.server';
 export * from './custom/ConversationDetailWritePermissionProvider';
 export * from './custom/AudienceNamedPersonAgentRequestService';
 export * from './custom/AgentChannelConversationDriver.server';
+export * from './custom/MJAgentChannelParticipantEntityServer.server';
+export * from './custom/fileAccessGuard';
 export * from './custom/MJConversationDetailAttachmentEntityServer.server';
 export * from './custom/MJDuplicateRunEntityServer.server';
 export * from './custom/MJQueryEntityServer.server';

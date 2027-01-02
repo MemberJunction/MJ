@@ -170,6 +170,12 @@ export interface IntegrationRunManifest {
      * through the per-company endpoints.
      */
     companyIntegrationIDs?: string[];
+    /**
+     * Authenticated user ID that initiated this run, when known (manual/user-triggered runs).
+     * Used by server-side subscription filters (`IntegrationProgressResolver`) to scope live
+     * progress events to the owning user or authorized integration operators.
+     */
+    ownerUserID?: string;
     objectName?: string;
     triggerType?: 'Manual' | 'Scheduled' | 'Webhook' | 'Pipeline' | 'Restart';
     startedAt: string;

@@ -26,6 +26,7 @@ import {
 } from './conversation-rls-targets.mjs';
 
 const AGENT_CHANNEL_TYPE_ID = '09E7A069-DB29-4329-BB29-4DF8CB998D94';
+const SHARED_ANONYMOUS_USER_ID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008';
 
 function qIdent(dialect, name) {
   return dialect === 'postgresql' ? `"${name}"` : `[${name}]`;
@@ -159,11 +160,17 @@ export function BuildSensitiveRLSFilterRecords() {
     `((${col(d, null, 'UserRating')} IS NOT NULL OR ${col(d, null, 'ID')} IN (SELECT ${col(d, 'cdr', 'ConversationDetailID')} FROM ${tbl(d, 'ConversationDetailRating', 'cdr')})) ` +
     `AND ${wrapConversationChild(d, `${nonAnchoredGuard(d, 'c')} AND (${col(d, 'c', 'TypeID')} IS NULL OR ${col(d, 'c', 'TypeID')} <> '${AGENT_CHANNEL_TYPE_ID}')`)})`;
 
+  const buildRatedDetailRatings = (d) =>
+    wrapConversationDetailChild(
+      d,
+      `${nonAnchoredGuard(d, 'c')} AND (${col(d, 'c', 'TypeID')} IS NULL OR ${col(d, 'c', 'TypeID')} <> '${AGENT_CHANNEL_TYPE_ID}')`
+    );
+
   const buildChannelPartCreate = (d) =>
     `(${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'c', 'ID')} FROM ${tbl(d, 'Conversation', 'c')} WHERE ${col(d, 'c', '__mj_DeletedAt')} IS NULL) ` +
-    `AND (${col(d, null, 'UserID')} = '{{UserID}}' ` +
-    `OR ${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'c', 'ID')} FROM ${tbl(d, 'Conversation', 'c')} WHERE ${col(d, 'c', 'UserID')} = '{{UserID}}' AND ${col(d, 'c', '__mj_DeletedAt')} IS NULL) ` +
-    `OR ${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'acp', 'AgentChannelID')} FROM ${tbl(d, 'AgentChannelParticipant', 'acp')} WHERE ${col(d, 'acp', 'UserID')} = '{{UserID}}')))`;
+    `AND '${SHARED_ANONYMOUS_USER_ID}' <> '{{UserID}}' AND '{{IsAnonymous}}' <> '1' ` +
+    `AND (${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'c', 'ID')} FROM ${tbl(d, 'Conversation', 'c')} WHERE ${col(d, 'c', 'UserID')} = '{{UserID}}' AND ${col(d, 'c', '__mj_DeletedAt')} IS NULL) ` +
+    `OR ${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'acp', 'AgentChannelID')} FROM ${tbl(d, 'AgentChannelParticipant', 'acp')} WHERE ${col(d, 'acp', 'UserID')} = '{{UserID}}' AND ${col(d, 'acp', 'Role')} = ${strLit(d, 'Initiator')})))`;
 
   const buildChannelPartOwn = (d) =>
     `(${col(d, null, 'AgentChannelID')} IN (SELECT ${col(d, 'c', 'ID')} FROM ${tbl(d, 'Conversation', 'c')} WHERE ${col(d, 'c', '__mj_DeletedAt')} IS NULL) ` +
@@ -278,6 +285,13 @@ export function BuildSensitiveRLSFilterRecords() {
       buildRatedDetails('postgresql')
     ),
     makeRecord(
+      'DE40784D-30A5-439D-B96E-7C595AC5821F',
+      'Feedback Reviewer: Rated Conversation Detail Ratings',
+      'Restricts Feedback Reviewer reads of MJ: Conversation Detail Ratings to ratings belonging to non-anchored, non-channel conversations.',
+      buildRatedDetailRatings('sqlserver'),
+      buildRatedDetailRatings('postgresql')
+    ),
+    makeRecord(
       'bd7674b5-b7f7-4ab6-b171-e1c824c66c48',
       'Support Compliance: Scoped Conversations',
       'Restricts Support & Compliance reads to explicitly audited single-statement SupportAccessScope ({{SupportScopeUserID}} / {{SupportScopeConversationID}}) sessions (never ambient, never satisfiable via MagicLinkScope or APIKeyActingContext).',
@@ -308,7 +322,7 @@ export function BuildSensitiveRLSFilterRecords() {
     makeRecord(
       '77bdb024-9d7f-4f50-92d6-139bd7f14551',
       'UI: Agent Channel Participant Create',
-      'Restricts creating AgentChannelParticipant rows to self-enrollment or existing participants / channel owners.',
+      'Restricts creating AgentChannelParticipant rows strictly to the owning channel creator or an existing Initiator participant (blocks arbitrary self-enrollment).',
       buildChannelPartCreate('sqlserver'),
       buildChannelPartCreate('postgresql')
     ),

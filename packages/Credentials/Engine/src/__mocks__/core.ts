@@ -128,23 +128,32 @@ export class UserInfo {
     Name: string;
     Email: string;
     IsActive: boolean;
+    Type?: string;
+    IsOwner?: boolean;
+    IsMagicLinkAnonymous?: boolean;
+    WidgetGuestContext?: unknown;
+    ImpersonationContext?: unknown;
 
     constructor(_provider?: unknown, data?: Record<string, unknown>) {
         this.ID = (data?.ID as string) || 'mock-user-id';
         this.Name = (data?.Name as string) || 'Mock User';
         this.Email = (data?.Email as string) || 'mock@example.com';
         this.IsActive = (data?.IsActive as boolean) ?? true;
+        this.Type = data?.Type as string | undefined;
+        this.IsOwner = data?.IsOwner as boolean | undefined;
     }
 }
 
 // ---- Types ----
-export type IMetadataProvider = {
-    Entities: Array<{ ID: string; Name: string }>;
-};
-
 export type EntityInfo = {
     ID: string;
     Name: string;
+    CheckPermissions?: (user: UserInfo, type: string, throwError?: boolean) => boolean;
+};
+
+export type IMetadataProvider = {
+    Entities: EntityInfo[];
+    EntityByName?: (name: string) => EntityInfo | undefined;
 };
 
 // ---- Logging ----
@@ -154,11 +163,47 @@ export const LogStatus = vi.fn();
 // ---- System identity and usage stamps ----
 // Stand-ins for a process with no system user. credential-engine.usage-stamps.test.ts replaces both
 // with the real MJCore implementations, because there they are the behavior under test.
+export const SYSTEM_USER_ID = 'ECAFCCEC-6A37-EF11-86D4-000D3A4E707E';
+export const SYSTEM_USER_EMAIL = 'not.set@nowhere.com';
+export const ANONYMOUS_USER_ID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008';
+export const ANONYMOUS_USER_EMAIL = 'anonymous@magic-link.local';
+
 export class WellKnownUserSource {
     public static readonly Instance = new WellKnownUserSource();
     public async GetSystemUserOr<T>(_provider: unknown, caller: T): Promise<T> {
         return caller;
     }
+    public IsSystemUser(user: UserInfo | null | undefined): boolean {
+        if (!user) return false;
+        return user.ID?.toLowerCase() === SYSTEM_USER_ID.toLowerCase();
+    }
+}
+
+export function IsSystemUserIdentity(userOrIdOrEmail: UserInfo | string | null | undefined): boolean {
+    if (!userOrIdOrEmail) return false;
+    if (typeof userOrIdOrEmail === 'string') {
+        const norm = userOrIdOrEmail.trim().toLowerCase();
+        return norm === SYSTEM_USER_ID.toLowerCase() || norm === SYSTEM_USER_EMAIL;
+    }
+    if (WellKnownUserSource.Instance.IsSystemUser(userOrIdOrEmail)) return true;
+    return (
+        userOrIdOrEmail.ID?.toLowerCase() === SYSTEM_USER_ID.toLowerCase() ||
+        userOrIdOrEmail.Email?.trim().toLowerCase() === SYSTEM_USER_EMAIL
+    );
+}
+
+export function IsAnonymousPrincipal(user: UserInfo | null | undefined): boolean {
+    if (!user) return true;
+    if (user.ID?.toLowerCase() === ANONYMOUS_USER_ID.toLowerCase()) return true;
+    if (user.Email?.trim().toLowerCase() === ANONYMOUS_USER_EMAIL) return true;
+    if (user.IsMagicLinkAnonymous === true) return true;
+    if (Boolean(user.WidgetGuestContext)) return true;
+    return false;
+}
+
+export function IsOwnerOrSystemUser(user: UserInfo | null | undefined): boolean {
+    if (!user || IsAnonymousPrincipal(user)) return false;
+    return user.IsOwner === true || user.Type?.trim().toLowerCase() === 'owner' || IsSystemUserIdentity(user);
 }
 
 export async function StampRecordAsSystem(_request: unknown): Promise<string> {

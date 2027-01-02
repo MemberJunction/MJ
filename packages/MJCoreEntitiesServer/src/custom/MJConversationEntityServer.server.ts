@@ -15,7 +15,7 @@ import {
     ValidationResult,
     WellKnownUserSource
 } from '@memberjunction/core';
-import { EscapeSQLString, RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     ArtifactPermissionEngine,
     BUILT_IN_CONVERSATION_TYPE_IDS,
@@ -29,14 +29,12 @@ import {
     MAX_BRANCH_DEPTH,
     MJConversationEntity,
     MergeRestrictedFieldsIntoAnchorMetadata,
+    PROJECTS_RESOURCE_TYPE_ID,
     ParseConversationAnchorMetadata,
+    RecordRestrictedEntitlementDenial,
     ResourcePermissionEngine,
     UserCanReadLinkedRecord,
     UserMayDeleteConversation
-} from '@memberjunction/core-entities';
-import {
-    CheckRestrictedFileIdReuseForEntityRecordLink,
-    RecordRestrictedEntitlementDenial,
 } from '@memberjunction/core-entities';
 import { IsServerSystemUser, ResolveMetadataProvider } from './ArtifactSecurityHookHelpers';
 import { UserCache } from '@memberjunction/generic-database-provider';
@@ -270,6 +268,13 @@ export class MJConversationEntityServer extends MJConversationEntity {
             );
             result.Success = false;
         }
+        const projectAccessMessage = await checkProjectTargetAccess(this);
+        if (projectAccessMessage) {
+            result.Errors.push(
+                new ValidationErrorInfo('ProjectID', projectAccessMessage, this.ProjectID ?? null, ValidationErrorType.Failure)
+            );
+            result.Success = false;
+        }
         const cycleViolation = await this.checkParentCycle();
         if (cycleViolation) {
             result.Errors.push(cycleViolation);
@@ -361,34 +366,28 @@ export class MJConversationEntityServer extends MJConversationEntity {
         const convProvider = ResolveMetadataProvider(this.ProviderToUse, convActor);
         if (convProvider?.ProviderType === 'Database' && !IsServerSystemUser(convActor)) {
             const rawRecFileId = typeof this.RecordingFileID === 'string' ? this.RecordingFileID.trim() : '';
-            if (rawRecFileId.length > 0) {
-                const recField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('RecordingFileID') : null;
-                const oldVal = recField?.OldValue;
-                const oldStr = typeof oldVal === 'string' && oldVal.trim().length > 0 ? oldVal.trim() : null;
-                const recChanged =
-                    isNewConversation ||
-                    !recField ||
-                    recField.OldValue === undefined ||
-                    oldStr === null ||
-                    !(UUIDsEqual(oldStr, rawRecFileId));
-                if (recChanged) {
-                    const reuseGuard = await CheckRestrictedFileIdReuseForEntityRecordLink(convProvider, {
-                        FileID: rawRecFileId,
-                        TargetEntityName: 'MJ: Conversations',
-                        TargetRecordID: this.ID ?? '',
-                        Actor: convActor,
-                    });
-                    if (!reuseGuard.Allowed) {
-                        return RecordRestrictedEntitlementDenial(
-                            this,
-                            'MJConversationEntityServer',
-                            convActor,
-                            reuseGuard.Reason ??
-                                'Cannot bind a restricted rendition FileID as a conversation RecordingFileID.',
-                            isNewConversation ? 'create' : 'update',
-                        );
-                    }
-                }
+            const recField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('RecordingFileID') : null;
+            const oldVal = recField?.OldValue;
+            const oldStr = typeof oldVal === 'string' && oldVal.trim().length > 0 ? oldVal.trim() : null;
+            const curStr = rawRecFileId.length > 0 ? rawRecFileId : null;
+            const recViaTxVar = IsSetByTransactionVariableInISAChain(this, ['RecordingFileID']);
+            const recMutated =
+                recViaTxVar ||
+                (isNewConversation
+                    ? curStr !== null
+                    : !recField || recField.OldValue === undefined
+                        ? curStr !== null
+                        : oldStr !== curStr && !(oldStr && curStr && UUIDsEqual(oldStr, curStr)));
+            if (recMutated) {
+                // F-02: RecordingFileID feeds UI: Accessible Files RLS and is strictly server-managed
+                // (stamped only by server recording registration under System context).
+                return RecordRestrictedEntitlementDenial(
+                    this,
+                    'MJConversationEntityServer',
+                    convActor,
+                    'RecordingFileID on MJ: Conversations is server-managed and cannot be set or modified directly by non-system callers.',
+                    isNewConversation ? 'create' : 'update',
+                );
             }
         }
         const typeIdField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('TypeID') : undefined;
@@ -422,6 +421,11 @@ export class MJConversationEntityServer extends MJConversationEntity {
         const parentOwnerRefusal = await checkParentTargetOwnership(this);
         if (parentOwnerRefusal) {
             this.recordSaveDenied(parentOwnerRefusal);
+            return false;
+        }
+        const projectAccessRefusal = await checkProjectTargetAccess(this);
+        if (projectAccessRefusal) {
+            this.recordSaveDenied(projectAccessRefusal);
             return false;
         }
         const writeAuth = await checkConversationWriteAuthorization(this);
@@ -943,6 +947,86 @@ async function checkParentTargetOwnership(entity: MJConversationEntityServer): P
     }
     if (!parentRow.UserID || !UUIDsEqual(parentRow.UserID, user.ID)) {
         return 'You can only nest a conversation under a parent conversation that you own.';
+    }
+    return null;
+}
+
+/**
+ * Enforces `L10`: whenever `ProjectID` is set on create or changed on update by a non-system,
+ * non-owner user, verifies the caller owns the target `MJ: Projects` row (`OwnerUserID === user.ID`)
+ * or holds an active approved `Edit` / `Owner` grant in `MJ: Resource Permissions`.
+ */
+async function checkProjectTargetAccess(entity: MJConversationEntityServer): Promise<string | null> {
+    const provider = toMetadataProvider(entity.ProviderToUse);
+    if (provider?.ProviderType !== 'Database') {
+        return null;
+    }
+    const user = entity.ContextCurrentUser;
+    if (!user || WellKnownUserSource.Instance.IsSystemUser(user) || user.Type?.trim().toLowerCase() === 'owner') {
+        return null;
+    }
+    if (IsSetByTransactionVariableInISAChain(entity, ['ProjectID'])) {
+        return 'ProjectID cannot be assigned via a TransactionVariable.';
+    }
+    const projectField = typeof entity.GetFieldByName === 'function' ? entity.GetFieldByName('ProjectID') : undefined;
+    const targetProjectId = typeof entity.ProjectID === 'string' ? entity.ProjectID.trim() : '';
+    const projectChanged = !entity.IsSaved || Boolean(projectField?.Dirty);
+    if (!targetProjectId || !projectChanged) {
+        return null;
+    }
+    if (!IsValidUUID(targetProjectId)) {
+        return 'A valid ProjectID is required.';
+    }
+
+    const readUser =
+        (await WellKnownUserSource.Instance.GetSystemUser(provider)) ??
+        UserCache.Instance.GetSystemUser() ??
+        user;
+    const rv = entity.RunViewProviderToUse
+        ? new RunView(entity.RunViewProviderToUse)
+        : RunView.FromMetadataProvider(provider);
+    const read = await rv.RunView<{ ID: string; OwnerUserID?: string | null }>(
+        {
+            EntityName: 'MJ: Projects',
+            ExtraFilter: `ID='${EscapeSQLString(targetProjectId)}'`,
+            Fields: ['ID', 'OwnerUserID'],
+            MaxRows: 1,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+        },
+        readUser
+    );
+    if (!read.Success) {
+        return `Could not verify target project access: ${read.ErrorMessage}`;
+    }
+    const projectRow = read.Results?.[0];
+    if (!projectRow) {
+        return 'The target project does not exist.';
+    }
+    if (projectRow.OwnerUserID && UUIDsEqual(projectRow.OwnerUserID, user.ID)) {
+        return null;
+    }
+
+    const engine = ResourcePermissionEngine.GetProviderInstance<ResourcePermissionEngine>(
+        provider,
+        ResourcePermissionEngine
+    ) as ResourcePermissionEngine;
+    await engine.Config(false, user, provider);
+    const now = new Date();
+    const userRoleIds = new UUIDSet((user.UserRoles ?? []).map((ur) => ur.RoleID));
+    const hasEditOrOwnerGrant = engine.Permissions.some(
+        (p) =>
+            UUIDsEqual(p.ResourceTypeID, PROJECTS_RESOURCE_TYPE_ID) &&
+            Boolean(p.ResourceRecordID && UUIDsEqual(p.ResourceRecordID, targetProjectId)) &&
+            p.Status === 'Approved' &&
+            (p.PermissionLevel === 'Edit' || p.PermissionLevel === 'Owner') &&
+            (!p.StartSharingAt || new Date(p.StartSharingAt) <= now) &&
+            (!p.EndSharingAt || new Date(p.EndSharingAt) > now) &&
+            ((p.Type === 'User' && Boolean(p.UserID && UUIDsEqual(p.UserID, user.ID))) ||
+                (p.Type === 'Role' && Boolean(p.RoleID && userRoleIds.Has(p.RoleID))))
+    );
+    if (!hasEditOrOwnerGrant) {
+        return 'You can only assign a conversation to a project that you own or have Edit permission on.';
     }
     return null;
 }

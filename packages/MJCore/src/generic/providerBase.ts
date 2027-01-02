@@ -4462,8 +4462,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      */
     protected ComputeRunViewRLSWhereClause(params: RunViewParams, contextUser?: UserInfo): string {
         const user = contextUser ?? this.CurrentUser;
-        if (!user || !params.EntityName) return '';
-        const entity = this.EntityByName(params.EntityName);
+        if (!user) return '';
+        const entity = this.ResolveRunViewEntitySync(params);
         if (!entity) return '';
         return entity.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '');
     }
@@ -5056,7 +5056,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             ? params.Fields.map(f => f.trim().toLowerCase())
             : null; // null = caller wants all fields
 
-        const entity = params.EntityName ? this.EntityByName(params.EntityName) : null;
+        const entity = this.ResolveRunViewEntitySync(params) ?? null;
         if (entity) this.ResolveIncludeBinaryFields(params, entity);
         const projectedCallerFields = (rawCallerRequestedFields && entity)
             ? ProviderBase.UnionFieldsWithPrimaryKeys(rawCallerRequestedFields, entity)
@@ -5328,7 +5328,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 ? param.Fields.map(f => f.trim().toLowerCase())
                 : null;
 
-            const batchEntity = param.EntityName ? this.EntityByName(param.EntityName) : null;
+            const batchEntity = this.ResolveRunViewEntitySync(param) ?? null;
             if (batchEntity) this.ResolveIncludeBinaryFields(param, batchEntity);
             const projectedCallerFields = (rawCallerFields && batchEntity)
                 ? ProviderBase.UnionFieldsWithPrimaryKeys(rawCallerFields, batchEntity)
@@ -6341,9 +6341,18 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * not BaseEntity.Save(), so cache invalidation events never fire).
      */
     protected IsServerCacheAllowedForEntity(params: RunViewParams): boolean {
-        if (!params.EntityName) return true; // View-based queries without entity name — allow caching
-        const entity = this.EntityByName(params.EntityName);
-        if (!entity) return true; // Entity not found — allow caching (will fail later anyway)
+        const entity = this.ResolveRunViewEntitySync(params);
+        // Fail closed on server/database providers (shared/Redis cache) whenever the target
+        // entity cannot be deterministically resolved (e.g., a ViewID/ViewName-only call or
+        // unknown entity): without EntityInfo we cannot enforce AllowCaching, PostRunView hooks,
+        // Record Changes exemption, or RLS segmentation. Browser clients (Network, non-trusting)
+        // may still check server-validated ViewID cache slots when EntityName is omitted.
+        if (!entity) {
+            if (params.ViewEntity || params.ViewID || params.ViewName) {
+                return !this.TrustLocalCacheCompletely;
+            }
+            return this.Entities.length === 0;
+        }
 
         // If caching is disabled for this entity (neither the per-entity flag nor the
         // schema-level config enables it), skip all cache operations.

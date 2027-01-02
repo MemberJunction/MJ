@@ -22,20 +22,24 @@ const userCacheInterval: number[] = [];
 /** Reconcile intervals StartUserCacheChecks handed to the user cache. */
 const userCacheReconcile: Array<number | undefined> = [];
 
-vi.mock('@memberjunction/core', () => ({
-    CacheCategory: { RunViewCache: 'RunViewCache', RunQueryCache: 'RunQueryCache', DatasetCache: 'DatasetCache', Metadata: 'Metadata', Default: 'default' },
-    LocalCacheManager: { Instance: {
-        DispatchCacheChange: (e: CacheChangedEvent) => dispatch(e),
-        // The metadata sweep takes a fleet lease before doing any work; grant it in tests.
-        TryAcquireSharedLease: vi.fn(async () => true),
-    } },
-    LogStatusEx: vi.fn(),
-    LogStatus: vi.fn(),
-    LogError: vi.fn(),
-    // config.ts registers the configured limits when it loads (for CacheSettingsSchema below).
-    LimitsConfigResolver: { Instance: { RegisterMjConfigLimits: vi.fn() } },
-    BaseEngineSweeper: { Instance: { Start: (ms: number) => startSweeper(ms) } },
-}));
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
+    return {
+        ...actual,
+        CacheCategory: { RunViewCache: 'RunViewCache', RunQueryCache: 'RunQueryCache', DatasetCache: 'DatasetCache', Metadata: 'Metadata', Default: 'default' },
+        LocalCacheManager: { Instance: {
+            DispatchCacheChange: (e: CacheChangedEvent) => dispatch(e),
+            // The metadata sweep takes a fleet lease before doing any work; grant it in tests.
+            TryAcquireSharedLease: vi.fn(async () => true),
+        } },
+        LogStatusEx: vi.fn(),
+        LogStatus: vi.fn(),
+        LogError: vi.fn(),
+        // config.ts registers the configured limits when it loads (for CacheSettingsSchema below).
+        LimitsConfigResolver: { Instance: { RegisterMjConfigLimits: vi.fn() } },
+        BaseEngineSweeper: { Instance: { Start: (ms: number) => startSweeper(ms) } },
+    };
+});
 vi.mock('@memberjunction/redis-provider', () => ({
     ENTITY_INVALIDATION_FANOUT_CHANNEL: 'entity-cache-invalidation',
     RedisLocalStorageProvider: vi.fn(function (this: Record<string, unknown>, cfg: unknown) { this.cfg = cfg; }),

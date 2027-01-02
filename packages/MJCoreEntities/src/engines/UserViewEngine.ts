@@ -89,12 +89,65 @@ export class UserViewEngine extends BaseEngine<UserViewEngine> {
     }
 
     /**
+     * Get a view by its ID only if the specified user is authorized to view it
+     * (owner, shared view, Resource Permission grantee, or System/Owner principal — M10).
+     */
+    public GetViewByIdForUser(viewId: string, user?: UserInfo): MJUserViewEntityExtended | undefined {
+        const view = this.GetViewById(viewId);
+        if (!view) {
+            return undefined;
+        }
+        return this.CanUserAccessView(view, user) ? view : undefined;
+    }
+
+    /**
      * Get a view by its name
      * @param viewName - The view name to find
      * @returns The view entity or undefined if not found
      */
     public GetViewByName(viewName: string): MJUserViewEntityExtended | undefined {
         return this.AllViews.find(v => v.Name.toLowerCase() === viewName.toLowerCase());
+    }
+
+    /**
+     * Get a view by its name for the specified user (M10): prefers the caller's own view first,
+     * then shared/granted views the caller is authorized to read — never returning another user's
+     * private view.
+     */
+    public GetViewByNameForUser(viewName: string, user?: UserInfo): MJUserViewEntityExtended | undefined {
+        const targetLower = viewName.toLowerCase();
+        const matches = this.AllViews.filter(v => v.Name.toLowerCase() === targetLower);
+        if (matches.length === 0) {
+            return undefined;
+        }
+        if (!user) {
+            return matches[0];
+        }
+        const ownMatch = matches.find(v => UUIDsEqual(v.UserID, user.ID));
+        if (ownMatch) {
+            return ownMatch;
+        }
+        return matches.find(v => this.CanUserAccessView(v, user));
+    }
+
+    /**
+     * Evaluates whether `user` may view the given cached `MJUserViewEntityExtended` without
+     * mutating the shared engine entity's cached permission flags (M10).
+     */
+    public CanUserAccessView(view: MJUserViewEntityExtended, user?: UserInfo): boolean {
+        if (!user) {
+            return true;
+        }
+        if (user.Type?.trim().toLowerCase() === 'owner' || user.UserRoles?.some(r => r.Role?.trim().toLowerCase() === 'system')) {
+            return true;
+        }
+        if (UUIDsEqual(view.UserID, user.ID)) {
+            return true;
+        }
+        if (view.IsShared) {
+            return true;
+        }
+        return view.CanUserView(user);
     }
 
     // ========================================================================

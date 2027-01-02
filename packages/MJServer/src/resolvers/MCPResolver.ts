@@ -8,7 +8,10 @@
 import { Resolver, Mutation, Query, Subscription, Arg, Ctx, Root, Field, Int, ObjectType, InputType, PubSub, registerEnumType } from 'type-graphql';
 import { PubSubEngine } from 'type-graphql';
 import { LogError, LogStatus, LogStatusEx, UserInfo, Metadata, RunView } from '@memberjunction/core';
+import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import {
+    IsAllowedMCPOAuthRedirectUrl,
     MCPClientManager,
     MCPSyncToolsResult,
     MCPToolCallResult,
@@ -19,22 +22,23 @@ import {
 } from '@memberjunction/ai-mcp-client';
 import { AppContext } from '../types.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
-import { PublishStatusUpdate } from '../generic/PushStatusResolver.js';
+import { PublishStatusUpdate, StatusUpdateOwnerKey } from '../generic/PushStatusResolver.js';
 import { GraphQLJSONObject } from 'graphql-type-json';
 import { configInfo } from '../config.js';
-import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
-
-const UUID_SHAPE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+import { RefuseImpersonationSessions, RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
+import { GetImpersonationSession } from '../auth/impersonationGuard.js';
+import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
+import { IsNonLoopbackPublicUrl } from '../oauth/connectedAccountStateCrypto.js';
 
 /**
  * Validates that a caller-supplied record id is a UUID before it is interpolated into a SQL
- * filter, and returns it unchanged. A validated UUID cannot carry SQL.
+ * filter, and returns it escaped. A validated UUID cannot carry SQL.
  */
 function sqlUuid(value: string, argName: string): string {
-    if (typeof value !== 'string' || !UUID_SHAPE.test(value)) {
+    if (typeof value !== 'string' || !IsValidUUID(value)) {
         throw new Error(`${argName} must be a UUID`);
     }
-    return value;
+    return EscapeSQLString(value);
 }
 
 /**
@@ -430,16 +434,48 @@ export type MCPOAuthEventType =
     | 'tokenRefreshFailed';
 
 /**
- * Payload interface for OAuth subscription events
+ * Payload interface for OAuth subscription events.
+ * `ownerKey` is a server-side principal filter key (never exposed on the GraphQL schema).
  */
 export interface MCPOAuthEventPayload {
     eventType: MCPOAuthEventType;
     connectionId: string;
     timestamp: string;
+    /** Authenticated owner principal key used strictly by {@link MCPOAuthEventFilter}. Never serialized to GraphQL. */
+    ownerKey: string;
     authorizationUrl?: string;
     stateParameter?: string;
     errorMessage?: string;
     requiresReauthorization?: boolean;
+}
+
+/**
+ * Fail-closed subscription filter for `onMCPOAuthEvent` (F-12).
+ * Delivers an MCP OAuth event ONLY to the authenticated, non-scope-limited, non-impersonated
+ * subscriber whose principal key matches `payload.ownerKey`.
+ */
+export function MCPOAuthEventFilter({
+    payload,
+    context,
+}: {
+    payload: MCPOAuthEventPayload;
+    context?: AppContext;
+}): boolean {
+    const subscriberUser = context?.userPayload?.userRecord as UserInfo | undefined;
+    if (
+        !subscriberUser ||
+        IsScopeLimitedPrincipal(subscriberUser) ||
+        GetImpersonationSession(context?.userPayload) !== null ||
+        GetImpersonationSession(subscriberUser) !== null
+    ) {
+        return false;
+    }
+    const subscriberKey = StatusUpdateOwnerKey(subscriberUser);
+    const payloadKey = payload?.ownerKey;
+    if (!subscriberKey || !payloadKey) {
+        return false; // fail closed — missing principal key on either side never delivers
+    }
+    return UUIDsEqual(payloadKey, subscriberKey);
 }
 
 /**
@@ -882,19 +918,21 @@ export class MCPResolver extends ResolverBase {
      * @param ctx - GraphQL context
      * @returns OAuth connection status
      */
+    @RefuseImpersonationSessions()
     @Query(() => MCPOAuthConnectionStatus)
     async GetMCPOAuthConnectionStatus(
         @Arg('ConnectionID') connectionId: string,
         @Ctx() ctx: AppContext
     ): Promise<MCPOAuthConnectionStatus> {
-        const user = ctx.userPayload.userRecord;
-        if (!user) {
+        const user = ctx.userPayload?.userRecord as UserInfo | undefined;
+        const refusal = this.getOAuthSessionRefusalReason(ctx, user);
+        if (refusal || !user) {
             return {
                 ConnectionID: connectionId,
                 IsOAuthEnabled: false,
                 HasValidTokens: false,
                 RequiresReauthorization: false,
-                ReauthorizationReason: 'User is not authenticated'
+                ReauthorizationReason: refusal ?? 'User is not authenticated'
             };
         }
 
@@ -957,24 +995,28 @@ export class MCPResolver extends ResolverBase {
      * @param ctx - GraphQL context
      * @returns OAuth status result
      */
+    @RefuseImpersonationSessions()
     @Query(() => MCPOAuthStatusResult)
     async GetMCPOAuthStatus(
         @Arg('input') input: GetMCPOAuthStatusInput,
         @Ctx() ctx: AppContext
     ): Promise<MCPOAuthStatusResult> {
-        const user = ctx.userPayload.userRecord;
-        if (!user) {
+        const user = ctx.userPayload?.userRecord as UserInfo | undefined;
+        const refusal = this.getOAuthSessionRefusalReason(ctx, user);
+        if (refusal || !user) {
             return {
                 Success: false,
-                ErrorMessage: 'User is not authenticated'
+                ErrorMessage: refusal ?? 'User is not authenticated'
             };
         }
 
         try {
             const rv = new RunView();
+            const lookupUser = this.tryGetSystemUser() ?? user;
             const result = await rv.RunView<{
                 ID: string;
                 MCPServerConnectionID: string;
+                UserID: string;
                 Status: string;
                 InitiatedAt: Date;
                 CompletedAt: Date | null;
@@ -982,9 +1024,10 @@ export class MCPResolver extends ResolverBase {
                 ErrorDescription: string | null;
             }>({
                 EntityName: 'MJ: O Auth Authorization States',
-                ExtraFilter: `StateParameter='${input.StateParameter.replace(/'/g, "''")}'`,
+                ExtraFilter: `StateParameter='${EscapeSQLString(input.StateParameter)}'`,
+                Fields: ['ID', 'MCPServerConnectionID', 'UserID', 'Status', 'InitiatedAt', 'CompletedAt', 'ErrorCode', 'ErrorDescription'],
                 ResultType: 'simple'
-            }, user);
+            }, lookupUser);
 
             if (!result.Success || !result.Results || result.Results.length === 0) {
                 return {
@@ -995,6 +1038,14 @@ export class MCPResolver extends ResolverBase {
             }
 
             const state = result.Results[0];
+            if (!UUIDsEqual(state.UserID, user.ID)) {
+                return {
+                    Success: false,
+                    ErrorMessage: 'Authorization state not found',
+                    IsRetryable: false
+                };
+            }
+
             const statusMap: Record<string, MCPOAuthStatus> = {
                 'Pending': MCPOAuthStatus.PENDING,
                 'Completed': MCPOAuthStatus.COMPLETED,
@@ -1029,22 +1080,47 @@ export class MCPResolver extends ResolverBase {
      * @param ctx - GraphQL context
      * @returns Initiation result with authorization URL
      */
+    @RefuseImpersonationSessions()
     @Mutation(() => InitiateMCPOAuthResult)
     async InitiateMCPOAuth(
         @Arg('input') input: InitiateMCPOAuthInput,
         @Ctx() ctx: AppContext
     ): Promise<InitiateMCPOAuthResult> {
-        const user = ctx.userPayload.userRecord;
-        if (!user) {
+        const user = ctx.userPayload?.userRecord as UserInfo | undefined;
+        const refusal = this.getOAuthSessionRefusalReason(ctx, user);
+        if (refusal || !user) {
             return {
                 Success: false,
-                ErrorMessage: 'User is not authenticated'
+                ErrorMessage: refusal ?? 'User is not authenticated'
+            };
+        }
+
+        if (!IsValidUUID(input.ConnectionID)) {
+            return {
+                Success: false,
+                ErrorMessage: 'ConnectionID must be a valid UUID'
             };
         }
 
         try {
             // Check API key scope authorization
             await this.CheckAPIKeyScopeAuthorization('mcp:oauth', input.ConnectionID, ctx.userPayload);
+
+            // Validate FrontendCallbackUrl against explicit allowlisted origins (never javascript:, never '*' wildcard)
+            const publicUrl = this.getPublicUrl();
+            const originPolicy = this.resolveAllowedOAuthOrigins(publicUrl);
+            if (input.FrontendCallbackUrl !== undefined && input.FrontendCallbackUrl !== null && input.FrontendCallbackUrl !== '') {
+                if (
+                    !IsAllowedMCPOAuthRedirectUrl(input.FrontendCallbackUrl, originPolicy.AllowedOrigins, {
+                        AllowAnyLoopbackOrigin: originPolicy.AllowAnyLoopbackOrigin,
+                    })
+                ) {
+                    return {
+                        Success: false,
+                        ErrorMessage: 'FrontendCallbackUrl is not an allowed redirect target'
+                    };
+                }
+            }
 
             // Load connection and server config
             const config = await this.loadConnectionOAuthConfig(input.ConnectionID, user);
@@ -1078,12 +1154,18 @@ export class MCPResolver extends ResolverBase {
 
             // Initiate the OAuth flow
             const oauthManager = new OAuthManager();
-            const publicUrl = this.getPublicUrl();
 
             // Build options for the OAuth flow
-            const oauthOptions: { frontendReturnUrl?: string; frontendCallbackUrl?: string } = {};
+            const oauthOptions: {
+                frontendReturnUrl?: string;
+                frontendCallbackUrl?: string;
+                allowedOrigins?: readonly string[];
+                allowAnyLoopbackOrigin?: boolean;
+            } = {};
             if (input.FrontendCallbackUrl) {
                 oauthOptions.frontendCallbackUrl = input.FrontendCallbackUrl;
+                oauthOptions.allowedOrigins = originPolicy.AllowedOrigins;
+                oauthOptions.allowAnyLoopbackOrigin = originPolicy.AllowAnyLoopbackOrigin;
             }
 
             const result = await oauthManager.initiateAuthorizationFlow(
@@ -1122,16 +1204,26 @@ export class MCPResolver extends ResolverBase {
      * @param ctx - GraphQL context
      * @returns Revocation result
      */
+    @RefuseImpersonationSessions()
     @Mutation(() => RevokeMCPOAuthResult)
     async RevokeMCPOAuth(
         @Arg('input') input: RevokeMCPOAuthInput,
         @Ctx() ctx: AppContext
     ): Promise<RevokeMCPOAuthResult> {
-        const user = ctx.userPayload.userRecord;
-        if (!user) {
+        const user = ctx.userPayload?.userRecord as UserInfo | undefined;
+        const refusal = this.getOAuthSessionRefusalReason(ctx, user);
+        if (refusal || !user) {
             return {
                 Success: false,
-                ErrorMessage: 'User is not authenticated'
+                ErrorMessage: refusal ?? 'User is not authenticated'
+            };
+        }
+
+        if (!IsValidUUID(input.ConnectionID)) {
+            return {
+                Success: false,
+                ErrorMessage: 'ConnectionID must be a valid UUID',
+                ConnectionID: input.ConnectionID
             };
         }
 
@@ -1167,16 +1259,25 @@ export class MCPResolver extends ResolverBase {
      * @param ctx - GraphQL context
      * @returns Refresh result
      */
+    @RefuseImpersonationSessions()
     @Mutation(() => RefreshMCPOAuthTokenResult)
     async RefreshMCPOAuthToken(
         @Arg('input') input: RefreshMCPOAuthTokenInput,
         @Ctx() ctx: AppContext
     ): Promise<RefreshMCPOAuthTokenResult> {
-        const user = ctx.userPayload.userRecord;
-        if (!user) {
+        const user = ctx.userPayload?.userRecord as UserInfo | undefined;
+        const refusal = this.getOAuthSessionRefusalReason(ctx, user);
+        if (refusal || !user) {
             return {
                 Success: false,
-                ErrorMessage: 'User is not authenticated'
+                ErrorMessage: refusal ?? 'User is not authenticated'
+            };
+        }
+
+        if (!IsValidUUID(input.ConnectionID)) {
+            return {
+                Success: false,
+                ErrorMessage: 'ConnectionID must be a valid UUID'
             };
         }
 
@@ -1254,20 +1355,20 @@ export class MCPResolver extends ResolverBase {
 
     /**
      * Subscribes to OAuth events for MCP connections.
-     *
-     * Clients can subscribe to receive real-time notifications when:
-     * - Authorization is required for a connection
-     * - Authorization completes successfully
-     * - Token is refreshed
-     * - Token refresh fails
+     * Scoped strictly to the authenticated subscriber's principal key via {@link MCPOAuthEventFilter} (F-12).
      *
      * @param payload - The OAuth event payload
      * @returns OAuth event notification
      */
-    @Subscription(() => MCPOAuthEventNotification, { topics: MCP_OAUTH_EVENTS_TOPIC })
+    @RefuseImpersonationSessions()
+    @Subscription(() => MCPOAuthEventNotification, {
+        topics: MCP_OAUTH_EVENTS_TOPIC,
+        filter: MCPOAuthEventFilter,
+    })
     onMCPOAuthEvent(  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
         @Root() payload: MCPOAuthEventPayload
     ): MCPOAuthEventNotification {
+        // Explicitly project only public GraphQL fields so internal ownerKey is never exposed
         return {
             EventType: payload.eventType,
             ConnectionID: payload.connectionId,
@@ -1277,6 +1378,82 @@ export class MCPResolver extends ResolverBase {
             ErrorMessage: payload.errorMessage,
             RequiresReauthorization: payload.requiresReauthorization
         };
+    }
+
+    /**
+     * Returns an error message when the caller is unauthenticated, scope-limited, or impersonating;
+     * returns null when a full user session is present.
+     */
+    private getOAuthSessionRefusalReason(ctx: AppContext, user: UserInfo | undefined): string | null {
+        if (!user || !user.ID?.trim()) {
+            return 'User is not authenticated';
+        }
+        if (IsScopeLimitedPrincipal(user)) {
+            return 'MCP OAuth operations are not permitted for scope-limited sessions';
+        }
+        if (GetImpersonationSession(ctx.userPayload) !== null || GetImpersonationSession(user) !== null) {
+            return 'MCP OAuth operations are prohibited during user impersonation sessions';
+        }
+        return null;
+    }
+
+    /** Collects explicit non-wildcard frontend origins permitted for MCP OAuth redirects. */
+    private resolveAllowedOAuthOrigins(publicUrl: string): { AllowedOrigins: string[]; AllowAnyLoopbackOrigin: boolean } {
+        const corsOrigins = configInfo?.cors?.allowedOrigins ?? [];
+        const origins = new Set<string>();
+        let hasWildcard = false;
+        for (const entry of corsOrigins) {
+            const trimmed = typeof entry === 'string' ? entry.trim() : '';
+            if (!trimmed) continue;
+            if (trimmed === '*') {
+                hasWildcard = true;
+                continue;
+            }
+            try {
+                const parsed = new URL(trimmed);
+                if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                    origins.add(parsed.origin);
+                }
+            } catch {
+                // Ignore unparseable config entry
+            }
+        }
+        const explorerUrl = process.env['MJ_EXPLORER_URL']?.trim();
+        if (explorerUrl) {
+            try {
+                const parsed = new URL(explorerUrl);
+                if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                    origins.add(parsed.origin);
+                }
+            } catch {
+                // Ignore unparseable MJ_EXPLORER_URL
+            }
+        }
+        if (publicUrl) {
+            try {
+                const parsed = new URL(publicUrl);
+                if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                    origins.add(parsed.origin);
+                }
+            } catch {
+                // Ignore unparseable publicUrl
+            }
+        }
+        const isLocalDev =
+            process.env['NODE_ENV']?.trim().toLowerCase() !== 'production' &&
+            !IsNonLoopbackPublicUrl(publicUrl);
+        return {
+            AllowedOrigins: Array.from(origins),
+            AllowAnyLoopbackOrigin: isLocalDev && hasWildcard,
+        };
+    }
+
+    private tryGetSystemUser(): UserInfo | null {
+        try {
+            return UserCache.Instance.GetSystemUser();
+        } catch {
+            return null;
+        }
     }
 
     // ========================================================================
@@ -1676,15 +1853,23 @@ export async function PublishMCPOAuthEvent(
     event: {
         eventType: MCPOAuthEventType;
         connectionId: string;
+        ownerKey?: string;
+        ownerUserId?: string;
         authorizationUrl?: string;
         stateParameter?: string;
         errorMessage?: string;
         requiresReauthorization?: boolean;
     }
 ): Promise<void> {
+    const resolvedOwnerKey = (event.ownerKey ?? event.ownerUserId ?? '').trim();
+    if (!resolvedOwnerKey) {
+        // Fail closed: never broadcast an unowned MCP OAuth event onto the subscription topic
+        return;
+    }
     const payload: MCPOAuthEventPayload = {
         eventType: event.eventType,
         connectionId: event.connectionId,
+        ownerKey: resolvedOwnerKey,
         timestamp: new Date().toISOString(),
         authorizationUrl: event.authorizationUrl,
         stateParameter: event.stateParameter,
@@ -1701,6 +1886,8 @@ export async function publishMCPOAuthEvent(
     event: {
         eventType: MCPOAuthEventType;
         connectionId: string;
+        ownerKey?: string;
+        ownerUserId?: string;
         authorizationUrl?: string;
         stateParameter?: string;
         errorMessage?: string;

@@ -1,9 +1,8 @@
 import { BaseAction } from '@memberjunction/actions';
 import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { EscapeSQLString, IsValidUUID, MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { UserInfo } from '@memberjunction/core';
+import { EntityPermissionType, IMetadataProvider, IsAnonymousPrincipal, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import { MJCompanyIntegrationEntity, MJIntegrationEntity } from '@memberjunction/core-entities';
-import { IMetadataProvider, Metadata, RunView } from '@memberjunction/core';
 import {
     ACCOUNTING_ERP_INTEGRATION_ALIASES,
     CanonicalERPIntegrationName,
@@ -23,6 +22,7 @@ export type AccountingIntegrationResultCode =
     | 'COMPANY_INTEGRATION_NOT_FOUND'
     | 'COMPANY_INTEGRATION_WRONG_COMPANY'
     | 'COMPANY_INTEGRATION_INACTIVE'
+    | 'COMPANY_INTEGRATION_ACCESS_DENIED'
     | 'NOT_ACCOUNTING_INTEGRATION';
 
 class AccountingIntegrationError extends Error {
@@ -184,6 +184,30 @@ export abstract class BaseAccountingAction extends BaseAction {
     }
 
     /**
+     * Enforces that `contextUser` is an authenticated, non-anonymous, non-impersonated caller
+     * authorized to read `MJ: Company Integrations` on the active provider (never falling back
+     * to a system user).
+     */
+    protected assertCallerCanReadCompanyIntegrations(contextUser: UserInfo | undefined): void {
+        if (!contextUser || IsAnonymousPrincipal(contextUser) || Boolean(contextUser.ImpersonationContext)) {
+            throw new AccountingIntegrationError(
+                'Authenticated non-impersonated user context is required to access company integrations.',
+                'COMPANY_INTEGRATION_ACCESS_DENIED'
+            );
+        }
+        const md = this.requestProvider ?? Metadata.Provider;
+        const entityInfo = typeof md?.EntityByName === 'function' ? md.EntityByName('MJ: Company Integrations') : undefined;
+        if (entityInfo && typeof entityInfo.CheckPermissions === 'function') {
+            if (!entityInfo.CheckPermissions(contextUser, EntityPermissionType.Read, false)) {
+                throw new AccountingIntegrationError(
+                    "Caller does not have read permission on 'MJ: Company Integrations'.",
+                    'COMPANY_INTEGRATION_ACCESS_DENIED'
+                );
+            }
+        }
+    }
+
+    /**
      * The company's active connections whose Integration is one of `integrationNames`.
      *
      * Filters on the view's `Integration` column (the Integration's name). `Integration.Name` is
@@ -194,6 +218,7 @@ export abstract class BaseAccountingAction extends BaseAction {
         integrationNames: readonly string[],
         contextUser: UserInfo
     ): Promise<MJCompanyIntegrationEntity[]> {
+        this.assertCallerCanReadCompanyIntegrations(contextUser);
         if (integrationNames.length === 0) {
             throw new AccountingIntegrationError('No Integration names to search for.', 'NO_ACCOUNTING_INTEGRATION');
         }
@@ -257,6 +282,7 @@ export abstract class BaseAccountingAction extends BaseAction {
         allowedIntegrationNames: readonly string[],
         contextUser: UserInfo
     ): Promise<MJCompanyIntegrationEntity> {
+        this.assertCallerCanReadCompanyIntegrations(contextUser);
         if (!IsValidUUID(companyIntegrationId)) {
             throw new AccountingIntegrationError(
                 `CompanyIntegrationID '${companyIntegrationId}' is not a valid ID.`,

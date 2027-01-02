@@ -3580,15 +3580,33 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         // map. During startup the provider may not be ready, in which case EntityByName
         // returns undefined; we fall through and write to avoid blocking legitimate boot-time
         // caching of system/metadata entities.
-        if (params.EntityName) {
+        const cacheProvider = provider as (IMetadataProvider & { TrustLocalCacheCompletely?: boolean }) | null;
+        const isServerTrustingCache = cacheProvider?.TrustLocalCacheCompletely === true;
+        const viewEntityIdRaw = !params.EntityName && params.ViewEntity ? params.ViewEntity.Get('EntityID') : null;
+        const hasEntityOrViewTarget = Boolean(
+            params.EntityName || viewEntityIdRaw || params.ViewEntity || params.ViewID || params.ViewName
+        );
+        if (hasEntityOrViewTarget) {
             try {
                 // Use the caller's provider when supplied (multi-provider correctness); fall back
                 // to a default Metadata instance (which proxies to the global provider) for
                 // single-provider apps and tests that mock Metadata.prototype.
                 const md = provider ?? new Metadata();
-                const entity = md.EntityByName(params.EntityName);
+                const entity = params.EntityName
+                    ? md.EntityByName(params.EntityName)
+                    : (typeof viewEntityIdRaw === 'string' && viewEntityIdRaw.trim().length > 0
+                        ? md.EntityByID(viewEntityIdRaw)
+                        : undefined);
+                // On trusting server caches (L1/Redis shared across users), fail closed whenever a
+                // view-only request cannot resolve its target EntityInfo — otherwise AllowCaching=false,
+                // PostRunView hooks, and encrypted-field guards would be bypassed.
+                if (!entity && isServerTrustingCache && (params.ViewEntity || params.ViewID || params.ViewName)) {
+                    LogStatusEx({ message: `[CACHE-WRITE-GATE] Skipping server cache write for unresolved view-only request`, verboseOnly: true });
+                    return;
+                }
+                const entityLabel = entity?.Name ?? params.EntityName ?? params.ViewName ?? params.ViewID ?? 'unknown';
                 if (entity && !this.IsCachingEnabledForEntity(entity)) {
-                    LogStatusEx({ message: `[CACHE-WRITE-GATE] Skipping cache write for non-cacheable entity "${params.EntityName}" (AllowCaching=false)`, verboseOnly: true });
+                    LogStatusEx({ message: `[CACHE-WRITE-GATE] Skipping cache write for non-cacheable entity "${entityLabel}" (AllowCaching=false)`, verboseOnly: true });
                     return;
                 }
                 // External-data-source entities have no BaseEntity events to invalidate their
@@ -3597,25 +3615,27 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
                 // provider passes ttlMs from the data source's DefaultCacheTTLSeconds. Without
                 // one, skip the write entirely (fail-safe against the stale-forever hazard).
                 if (entity?.ExternalDataSourceID && !ttlMs) {
-                    LogStatusEx({ message: `[CACHE-WRITE-GATE] Skipping cache write for external entity "${params.EntityName}" — no TTL provided (would never invalidate)`, verboseOnly: true });
+                    LogStatusEx({ message: `[CACHE-WRITE-GATE] Skipping cache write for external entity "${entityLabel}" — no TTL provided (would never invalidate)`, verboseOnly: true });
                     return;
                 }
                 // Defense-in-depth on server caches (TrustLocalCacheCompletely === true):
                 // never persist decrypted plaintext values for Encrypt=true columns into shared/Redis cache.
-                const cacheProvider = provider as (IMetadataProvider & { TrustLocalCacheCompletely?: boolean }) | null;
                 if (
                     entity &&
-                    cacheProvider?.TrustLocalCacheCompletely === true &&
+                    isServerTrustingCache &&
                     !options?.ProviderInternalScaffolding &&
                     Array.isArray(results) &&
                     results.some(r => typeof r === 'object' && r !== null && LocalCacheManager.RowContainsPlaintextEncryptedField(entity, r))
                 ) {
-                    LogStatusEx({ message: `[CACHE-WRITE-GATE] Skipping server cache write for "${params.EntityName}" — rows contain decrypted plaintext for an encrypted field`, verboseOnly: true });
+                    LogStatusEx({ message: `[CACHE-WRITE-GATE] Skipping server cache write for "${entityLabel}" — rows contain decrypted plaintext for an encrypted field`, verboseOnly: true });
                     return;
                 }
             } catch (err) {
-                // fall through and write — fail-open is safer than fail-closed here
-                // (an unexpected exception shouldn't break caching for valid entities)
+                if (isServerTrustingCache) {
+                    // Fail closed on shared server caches so metadata errors cannot bypass AllowCaching or encryption gates.
+                    return;
+                }
+                // Client-side: fall through and write (an unexpected exception shouldn't break local caching for valid entities)
             }
         }
 

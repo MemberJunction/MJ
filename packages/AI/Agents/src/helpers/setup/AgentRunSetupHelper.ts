@@ -42,6 +42,7 @@ import type { LoopAgentTypePromptParams } from '../../agent-types/loop-agent-pro
 import { OpeningRequestText } from '../../catalog-narrowing';
 import { IsOpeningTurn } from '../../decision-discovery';
 import { DEFAULT_AGENT_HELPER_KEY } from '../AgentHelperResolver';
+import { IsElevatedOrAnonymousGuestRun } from '../ElevatedGuestPrincipal';
 import type { AgentRunContext } from '../AgentRunContext'; import { IsCleanContextEnvelope } from '../AgentCapabilityEnvelopeHelper'; import { InjectAgentInboxPromptDigest } from '../prompt/AgentInboxDigestHelper';
 import { EvaluateContextPayloadGuardrail } from '../limits/PayloadGuardrailHelper';
 import { AgentLivenessWatchdog } from '../limits/AgentLivenessWatchdog';
@@ -457,7 +458,10 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             // PHASE 2 (parallel): Config load + Data preload + Context memory + RAG + Continuation + Consults
             ctx.Hooks.LogStatus(`📋 Loading configuration for agent '${params.agent.Name}'`, true, params);
 
-            const userId = params.userId || params.contextUser?.ID;
+            // M7: Force SharedOnly (no userId) for elevated/anonymous guest runs so System/other-guest notes cannot leak.
+            const isGuestOrElevatedRun = IsElevatedOrAnonymousGuestRun(params);
+            const userId = isGuestOrElevatedRun ? undefined : (params.userId || params.contextUser?.ID);
+            const forceSharedOnlyMemory = ctx.Hooks.RunAudienceAddsReader(params) || isGuestOrElevatedRun;
             const companyId = params.companyId;
             const lastUserMessage = params.conversationMessages
                 .filter((m) => m.role === 'user')
@@ -465,7 +469,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             const inputText = lastUserMessage?.metadata?.rawContent ?? (lastUserMessage?.content || '');
 
             const runScope = ctx.Hooks.RunScopeForContext(params);
-            InitializeMemoryToolManagerForRun(ctx.MemoryToolManager, params.agent, params.contextUser, ctx.ProviderToUse, ctx.AudienceReaders, userId, companyId, { SharedOnly: ctx.Hooks.RunAudienceAddsReader(params), PrimaryScopeEntityID: runScope.EntityID, PrimaryScopeRecordID: runScope.RecordID, SecondaryScopes: runScope.Secondary, SecondaryScopeConfig: ctx.Hooks.ParseSecondaryScopeConfig(params.agent) });
+            InitializeMemoryToolManagerForRun(ctx.MemoryToolManager, params.agent, params.contextUser, ctx.ProviderToUse, ctx.AudienceReaders, userId, companyId, { SharedOnly: forceSharedOnlyMemory, PrimaryScopeEntityID: runScope.EntityID, PrimaryScopeRecordID: runScope.RecordID, SecondaryScopes: runScope.Secondary, SecondaryScopeConfig: ctx.Hooks.ParseSecondaryScopeConfig(params.agent) });
             const continuationMessage =
                 wrappedParams.conversationMessages[wrappedParams.conversationMessages.length - 1];
 
@@ -496,7 +500,8 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
                           userId,
                           companyId,
                           runScope,
-                          memoryStagedMessages
+                          memoryStagedMessages,
+                          forceSharedOnlyMemory
                       )
                     : isCleanContext ? Promise.resolve(null) : ctx.Hooks.InjectContextMemory(
                           typeof inputText === 'string' ? inputText : '',
@@ -509,7 +514,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
                           runScope.RecordID,
                           runScope.Secondary,
                           ctx.Hooks.ParseSecondaryScopeConfig(params.agent),
-                          ctx.Hooks.RunAudienceAddsReader(params)
+                          forceSharedOnlyMemory
                       ),
                 isCleanContext || useCanonResolver ? Promise.resolve(null) : ctx.Hooks.InjectPreExecutionRAG(
                           typeof inputText === 'string' ? inputText : '',
@@ -932,7 +937,8 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         userId: string | undefined,
         companyId: string | undefined,
         runScope: { EntityID?: string; RecordID?: string; Secondary?: Record<string, SecondaryScopeValue> },
-        stagedMessages: ChatMessage[]
+        stagedMessages: ChatMessage[],
+        forceSharedOnlyMemory: boolean = false
     ): Promise<void> {
         const opts = params.canonContextOptions;
         const result = await new CanonContextResolver().Resolve({
@@ -963,7 +969,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             PrimaryScopeEntityID: runScope.EntityID, PrimaryScopeRecordID: runScope.RecordID,
             SecondaryScopes: runScope.Secondary, SecondaryScopeConfig: ctx.Hooks.ParseSecondaryScopeConfig(params.agent),
             Payload: params.payload, ActiveSkillIDs: ctx.Hooks.ActiveSkillIDsForRun(params),
-            AudienceReaders: ctx.AudienceReaders ?? [], UserPolicy: ctx.ResolvedUserPolicy,
+            AudienceReaders: ctx.AudienceReaders ?? [], ForceSharedOnlyMemory: forceSharedOnlyMemory, UserPolicy: ctx.ResolvedUserPolicy,
             MemoryObservability: ctx.Hooks.MemoryObservability(ctx.AgentRun),
             ContextUser: params.contextUser, Provider: params.provider ?? ctx.ActiveProvider,
         });

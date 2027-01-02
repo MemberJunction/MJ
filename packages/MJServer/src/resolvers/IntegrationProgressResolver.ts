@@ -15,13 +15,22 @@
  * PipelineProgress and cache-invalidation events — NOT a parallel mechanism.
  */
 import { Resolver, Subscription, Root, ObjectType, Field, Int, Arg } from 'type-graphql';
-import { LogError } from '@memberjunction/core';
+import { LogError, Metadata, type UserInfo } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import type {
     IntegrationRunKind,
     IntegrationProgressEventType,
     IntegrationProgressLevel,
 } from '@memberjunction/integration-progress-artifacts';
 import { PubSubManager } from '../generic/PubSubManager.js';
+import { RefuseImpersonationSessions, RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
+import { GetImpersonationSession } from '../auth/impersonationGuard.js';
+import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
+import { GetReadOnlyProvider } from '../util.js';
+import type { AppContext } from '../types.js';
+
+/** Entity checked for read authorization on IntegrationProgress subscriptions. */
+const ENTITY_COMPANY_INTEGRATION_RUNS = 'MJ: Company Integration Runs';
 
 /**
  * The single PubSub topic all integration progress notifications ride. Mirrors
@@ -112,6 +121,17 @@ export class IntegrationProgressNotification {
 }
 
 /**
+ * Internal PubSub wire payload carrying server-side authorization metadata.
+ * `OwnerUserID` and `CompanyIntegrationIDs` are intentionally NOT exposed as GraphQL `@Field()`s.
+ */
+export interface IntegrationProgressTopicPayload extends IntegrationProgressNotification {
+    /** Authenticated user who initiated the run (server-side filter key only). */
+    OwnerUserID?: string;
+    /** Complete set of CompanyIntegrationIDs touched by this run (server-side filter key only). */
+    CompanyIntegrationIDs?: readonly string[];
+}
+
+/**
  * Arguments the emitter/pipeline pass to {@link PublishIntegrationProgress}. The
  * helper derives `Topic` and serializes `Data`, so callers pass the raw event shape.
  */
@@ -121,20 +141,98 @@ export interface PublishIntegrationProgressArgs {
     EventType: IntegrationProgressEventType;
     Seq: number;
     CompanyIntegrationID?: string;
+    CompanyIntegrationIDs?: readonly string[];
+    OwnerUserID?: string;
     Message?: string;
     Stage?: string;
     Level?: IntegrationProgressLevel;
     Data?: Record<string, unknown>;
 }
 
-/** Predicate used by the @Subscription filter — exported so it is unit-testable. */
+/** Checks whether `user` holds read access to `MJ: Company Integration Runs` (fail-closed). */
+function userCanReadIntegrationRuns(user: UserInfo, context?: AppContext): boolean {
+    const provider = context?.providers?.length
+        ? GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: true })
+        : undefined;
+    const md = provider ?? Metadata.Provider;
+    const entityInfo = md?.EntityByName?.(ENTITY_COMPANY_INTEGRATION_RUNS);
+    if (entityInfo) {
+        return entityInfo.GetUserPermisions(user)?.CanRead === true;
+    }
+    // Fail closed when entity metadata is unavailable unless caller is a sysadmin Owner
+    return user.Type?.trim().toLowerCase() === 'owner';
+}
+
+function matchesRunId(payloadRunId: string | undefined, argRunId: string): boolean {
+    if (!payloadRunId) return false;
+    return UUIDsEqual(payloadRunId, argRunId) || payloadRunId === argRunId;
+}
+
+function matchesCompanyIntegrationId(payload: IntegrationProgressTopicPayload, argCompanyIntegrationId: string): boolean {
+    if (
+        payload.CompanyIntegrationID &&
+        (UUIDsEqual(payload.CompanyIntegrationID, argCompanyIntegrationId) ||
+            payload.CompanyIntegrationID === argCompanyIntegrationId)
+    ) {
+        return true;
+    }
+    if (Array.isArray(payload.CompanyIntegrationIDs)) {
+        return payload.CompanyIntegrationIDs.some(
+            (id) => UUIDsEqual(id, argCompanyIntegrationId) || id === argCompanyIntegrationId
+        );
+    }
+    return false;
+}
+
+/**
+ * Fail-closed predicate used by the `@Subscription` filter (M9 / F-12) — exported for unit testing.
+ * Enforces ALL of:
+ * 1. At least one non-empty scoping argument (`runID`, `companyIntegrationID`, or `topic`) is required.
+ * 2. Every supplied scoping argument must match the payload.
+ * 3. Caller must be authenticated (or System user), NOT scope-limited, and NOT impersonating.
+ * 4. Caller must hold `CanRead` on `MJ: Company Integration Runs` (or be System user).
+ * 5. When `payload.OwnerUserID` is stamped, caller must be the run owner, an Owner/admin, or System user.
+ */
 export function MatchesIntegrationSubscription(
-    payload: IntegrationProgressNotification,
-    args: { runID?: string; companyIntegrationID?: string; topic?: string }
+    payload: IntegrationProgressTopicPayload,
+    args: { runID?: string; companyIntegrationID?: string; topic?: string },
+    context?: AppContext
 ): boolean {
-    if (args.runID && payload.RunID !== args.runID) return false;
-    if (args.companyIntegrationID && payload.CompanyIntegrationID !== args.companyIntegrationID) return false;
-    if (args.topic && payload.Topic !== args.topic) return false;
+    const runID = args?.runID?.trim();
+    const companyIntegrationID = args?.companyIntegrationID?.trim();
+    const topic = args?.topic?.trim();
+    // Fail closed: disallow unscoped global firehose subscriptions
+    if (!runID && !companyIntegrationID && !topic) {
+        return false;
+    }
+    if (runID && !matchesRunId(payload?.RunID, runID)) return false;
+    if (companyIntegrationID && !matchesCompanyIntegrationId(payload, companyIntegrationID)) return false;
+    if (topic && payload?.Topic !== topic) return false;
+
+    const userPayload = context?.userPayload;
+    if (!userPayload) {
+        return false;
+    }
+    if (userPayload.isSystemUser === true) {
+        return true;
+    }
+    const user = userPayload.userRecord as UserInfo | undefined;
+    if (
+        !user ||
+        !user.ID?.trim() ||
+        IsScopeLimitedPrincipal(user) ||
+        GetImpersonationSession(userPayload) !== null ||
+        GetImpersonationSession(user) !== null
+    ) {
+        return false;
+    }
+    if (!userCanReadIntegrationRuns(user, context)) {
+        return false;
+    }
+    const isAdminOwner = user.Type?.trim().toLowerCase() === 'owner';
+    if (payload?.OwnerUserID && !isAdminOwner && !UUIDsEqual(payload.OwnerUserID, user.ID)) {
+        return false;
+    }
     return true;
 }
 
@@ -185,7 +283,12 @@ export function PublishIntegrationProgress(
 ): IntegrationProgressNotification | undefined {
     try {
         const notification = BuildIntegrationProgressNotification(args);
-        PubSubManager.Instance.Publish(INTEGRATION_PROGRESS_TOPIC, { ...notification });
+        const topicPayload: IntegrationProgressTopicPayload = {
+            ...notification,
+            ...(args.OwnerUserID ? { OwnerUserID: args.OwnerUserID } : {}),
+            ...(args.CompanyIntegrationIDs?.length ? { CompanyIntegrationIDs: [...args.CompanyIntegrationIDs] } : {}),
+        };
+        PubSubManager.Instance.Publish(INTEGRATION_PROGRESS_TOPIC, { ...topicPayload });
         return notification;
     } catch (e) {
         LogError(`PublishIntegrationProgress failed: ${e}`);
@@ -193,27 +296,42 @@ export function PublishIntegrationProgress(
     }
 }
 
+@RefuseScopeLimitedPrincipals()
+@RefuseImpersonationSessions()
 @Resolver()
 export class IntegrationProgressResolver {
     /**
-     * Subscribe to integration progress notifications. With no arguments the
-     * subscriber receives every integration event on this server; pass any of
-     * `runID`, `companyIntegrationID`, or `topic` to scope the stream.
+     * Subscribe to integration progress notifications. Requires at least one scoping
+     * argument (`runID`, `companyIntegrationID`, or `topic`) and authorized read access
+     * to `MJ: Company Integration Runs` (or run ownership).
      */
     @Subscription(() => IntegrationProgressNotification, {
         topics: INTEGRATION_PROGRESS_TOPIC,
-        filter: ({ payload, args }: {
-            payload: IntegrationProgressNotification;
+        filter: ({ payload, args, context }: {
+            payload: IntegrationProgressTopicPayload;
             args: { runID?: string; companyIntegrationID?: string; topic?: string };
-        }) => MatchesIntegrationSubscription(payload, args),
+            context?: AppContext;
+        }) => MatchesIntegrationSubscription(payload, args, context),
     })
     IntegrationProgress(
-        @Root() notification: IntegrationProgressNotification,
+        @Root() notification: IntegrationProgressTopicPayload,
         @Arg('runID', () => String, { nullable: true }) _runID?: string,
         @Arg('companyIntegrationID', () => String, { nullable: true }) _companyIntegrationID?: string,
         @Arg('topic', () => String, { nullable: true }) _topic?: string
     ): IntegrationProgressNotification {
-        return notification;
+        // Explicitly project public GraphQL fields so internal OwnerUserID/CompanyIntegrationIDs never leak
+        return {
+            RunID: notification.RunID,
+            CompanyIntegrationID: notification.CompanyIntegrationID,
+            Kind: notification.Kind,
+            Topic: notification.Topic,
+            EventType: notification.EventType,
+            Seq: notification.Seq,
+            Message: notification.Message,
+            Stage: notification.Stage,
+            Level: notification.Level,
+            DataJSON: notification.DataJSON,
+        };
     }
 }
 

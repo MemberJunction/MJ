@@ -213,7 +213,7 @@ import type { ProvisioningPrincipalSetting } from './auth/principals.js';
 import { CreateExtensionOwnedPreflightFallback, CreateGlobalCorsMiddleware } from './globalCors.js';
 import { CoreReservedServerExtensionRoots } from './serverExtensionReservedRoots.js';
 import { ApiRoute, ApiRootPath, ConfiguredPublicUrl } from './apiRoot.js';
-import { MountHealthcheckRoute, MountPublicCoreRoutes, MountEngagementBeaconPublicRoute, MountExtensionHealthRoute, MountAuthCatalogRoute, MountClientVersionPolicyRoute, MountAuthenticatedCoreRoutes, MountExternalOpsRESTRoute } from './coreRoutes.js';
+import { CreateDisabledExternalOpsHandler, MountHealthcheckRoute, MountPublicCoreRoutes, MountEngagementBeaconPublicRoute, MountExtensionHealthRoute, MountAuthCatalogRoute, MountClientVersionPolicyRoute, MountAuthenticatedCoreRoutes, MountExternalOpsRESTRoute } from './coreRoutes.js';
 import { InstallRemoteOperationServerGovernance } from './operations/RemoteOperationServerGovernance.js';
 import { CreateExternalOpsAuthMiddleware, CreateExternalOpsGraphQLMiddleware, EXTERNAL_OPS_GRAPHQL_MOUNT_PATH } from './externalOps/index.js';
 import { MetadataCacheRefreshIntervalSeconds } from './providerConfigUnits.js';
@@ -1710,6 +1710,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
       RunID: manifest.runID,
       Kind: manifest.runKind,
       CompanyIntegrationID: manifest.companyIntegrationID,
+      OwnerUserID: manifest.ownerUserID,
+      CompanyIntegrationIDs: manifest.companyIntegrationIDs,
       EventType: event.eventType,
       Seq: event.seq,
       Message: event.message,
@@ -2282,10 +2284,10 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     },
   });
   MountExternalOpsRESTRoute(app, dataSources, startupLog);
+  const extGraphqlPath = configInfo.externalOpsSurface?.graphqlPath || EXTERNAL_OPS_GRAPHQL_MOUNT_PATH;
+  const extGraphqlMountPath = ApiRoute(extGraphqlPath);
   if (configInfo.externalOpsSurface?.enabled) {
     const extConfig = configInfo.externalOpsSurface;
-    const extGraphqlPath = extConfig.graphqlPath || EXTERNAL_OPS_GRAPHQL_MOUNT_PATH;
-    const extGraphqlMountPath = ApiRoute(extGraphqlPath);
     const extAuthMiddleware = CreateExternalOpsAuthMiddleware(dataSources);
     const extGraphqlContext = contextFunction({
       setupComplete$,
@@ -2305,6 +2307,13 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     });
     app.use(extGraphqlMountPath, extAuthMiddleware, ...extGraphql.Middlewares);
     startupLog.LogIf('verbose', `[ExternalOps] Pruned external GraphQL operations surface registered at ${extGraphqlMountPath}`);
+  } else {
+    // White Hat OPS-GQL-ISOLATION-01: explicitly return 404 before auth & primary GraphQL so
+    // `/graphql/ops` and any subpath under it can never fall through into the full internal Apollo schema.
+    app.use(extGraphqlMountPath, CreateDisabledExternalOpsHandler('GraphQL'));
+    if (extGraphqlPath !== EXTERNAL_OPS_GRAPHQL_MOUNT_PATH) {
+      app.use(ApiRoute(EXTERNAL_OPS_GRAPHQL_MOUNT_PATH), CreateDisabledExternalOpsHandler('GraphQL'));
+    }
   }
 
   // ─── Unified auth middleware (replaces both REST authMiddleware and contextFunction auth) ─────
@@ -2417,6 +2426,15 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
       cors<cors.CorsRequest>({
         exposedHeaders: ['X-MJ-Cache-Seq', 'X-MJ-Server-ID', 'X-MJ-Trace-ID', 'X-MJ-Diagnostic-Trigger', 'Server-Timing', 'ETag'],
       }),
+      // White Hat OPS-GQL-ISOLATION-01: refuse unexpected subpaths (e.g. `/graphql/ops` or `/graphql/<subpath>`)
+      // on the primary GraphQL mount so Express prefix-matching can never route subpaths into Apollo.
+      (req, _res, next) => {
+        if (req.path !== '/' && req.path !== '') {
+          next('router');
+          return;
+        }
+        next();
+      },
       BodyParser.json({ limit: '50mb' }),
       // Express 5 leaves req.body as undefined for non-JSON or empty bodies;
       // Apollo Server's expressMiddleware requires req.body to be defined.

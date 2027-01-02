@@ -2,10 +2,23 @@ import {
     BaseEntity,
     BaseEntityResult,
     CompositeKey,
+    DatabaseProviderBase,
     EntityDeleteOptions,
+    EntityFieldInfo,
+    EntityFieldTSType,
+    EntityInfo,
     EntitySaveOptions,
     IMetadataProvider,
+    LogError,
+    Metadata,
+    PostRunViewHook,
+    PreRunViewHook,
+    RegisterDataHook,
+    RegisterEntitySingleRecordReadChecker,
+    RegisterPostRunViewProtectedEntity,
     RunView,
+    RunViewParams,
+    RunViewResult,
     UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
@@ -14,7 +27,600 @@ import {
     MJProjectRecordLinkEntity,
     ProjectHubEngine,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+
+export const PROJECT_RECORD_LINKS_ENTITY_NAME = 'MJ: Project Record Links';
+
+/** Fields masked on `MJ: Project Record Links` rows whose target `(EntityID, RecordID)` is unreadable (`F-41`). */
+export const PROJECT_RECORD_LINK_MASKED_FIELDS = ['DisplayLabel', 'Notes'] as const;
+
+/** Maximum target primary keys verified per batched `RunViews` chunk during `ProjectRecordLink` read masking. */
+const PROJECT_LINK_TARGET_VERIFY_CHUNK_SIZE = 200;
+
+const PROJECT_LINK_HOOK_REGISTERED_KEY = '__MJ_PROJECT_RECORD_LINK_READ_HOOK_REGISTERED__';
+const PROJECT_LINK_ORIG_FIELDS_KEY = '__MJ_PROJECT_RECORD_LINK_ORIG_FIELDS__';
+
+/** Row decision returned by {@link EvaluateProjectRecordLinkRows}. */
+export type ProjectRecordLinkRowDecision =
+    | { readonly Action: 'Keep' }
+    | { readonly Action: 'Transform'; readonly Row: unknown };
+
+function isProjectLinkReadExemptUser(user: UserInfo | null | undefined): boolean {
+    if (!user) {
+        return false;
+    }
+    if (WellKnownUserSource.Instance.IsSystemUser(user)) {
+        return true;
+    }
+    return user.Type?.trim().toLowerCase() === 'owner';
+}
+
+function readRowStringField(row: unknown, fieldName: string): string | null {
+    if (!row || typeof row !== 'object') {
+        return null;
+    }
+    if (row instanceof BaseEntity || typeof (row as { GetFieldByName?: unknown }).GetFieldByName === 'function') {
+        const val = (row as BaseEntity).GetFieldByName(fieldName)?.Value;
+        return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null;
+    }
+    const rec = row as Record<string, unknown>;
+    const direct = rec[fieldName];
+    if (typeof direct === 'string' && direct.trim().length > 0) {
+        return direct.trim();
+    }
+    const lower = fieldName.toLowerCase();
+    for (const [k, v] of Object.entries(rec)) {
+        if (k.trim().toLowerCase() === lower && typeof v === 'string' && v.trim().length > 0) {
+            return v.trim();
+        }
+    }
+    return null;
+}
+
+function blankMaskedFieldsOnRow(row: unknown): unknown {
+    if (!row || typeof row !== 'object') {
+        return row;
+    }
+    const targetsLower = new Set<string>(PROJECT_RECORD_LINK_MASKED_FIELDS.map((f) => f.toLowerCase()));
+    const maybeEntity = row as { Fields?: Array<{ Name: string; Value: unknown; ResetOldValue?: () => void; ResetNeverSetFlag?: () => void }> };
+    if (row instanceof BaseEntity || (Array.isArray(maybeEntity.Fields) && typeof (row as { GetFieldByName?: unknown }).GetFieldByName === 'function')) {
+        for (const field of maybeEntity.Fields ?? []) {
+            if (targetsLower.has(field.Name.trim().toLowerCase()) && field.Value != null) {
+                if (typeof field.ResetNeverSetFlag === 'function') {
+                    field.ResetNeverSetFlag();
+                }
+                field.Value = null;
+                if (typeof field.ResetOldValue === 'function') {
+                    field.ResetOldValue();
+                }
+            }
+        }
+        return row;
+    }
+    const rec = row as Record<string, unknown>;
+    let needsClone = false;
+    for (const [k, v] of Object.entries(rec)) {
+        if (targetsLower.has(k.trim().toLowerCase()) && v != null) {
+            needsClone = true;
+            break;
+        }
+    }
+    if (!needsClone) {
+        return row;
+    }
+    const copy: Record<string, unknown> = { ...rec };
+    for (const k of Object.keys(copy)) {
+        if (targetsLower.has(k.trim().toLowerCase())) {
+            copy[k] = null;
+        }
+    }
+    return copy;
+}
+
+function getOriginalFieldsWeakMap(): WeakMap<RunViewParams, string[]> {
+    const store = GetGlobalObjectStore();
+    if (store) {
+        if (!(store[PROJECT_LINK_ORIG_FIELDS_KEY] instanceof WeakMap)) {
+            store[PROJECT_LINK_ORIG_FIELDS_KEY] = new WeakMap<RunViewParams, string[]>();
+        }
+        return store[PROJECT_LINK_ORIG_FIELDS_KEY] as WeakMap<RunViewParams, string[]>;
+    }
+    return new WeakMap<RunViewParams, string[]>();
+}
+
+function resolveProjectLinkRunViewEntityName(params: RunViewParams): string {
+    if (typeof params.EntityName === 'string' && params.EntityName.trim().length > 0) {
+        return params.EntityName.trim();
+    }
+    const viewEntity = params.ViewEntity as { Entity?: string } | undefined;
+    if (typeof viewEntity?.Entity === 'string' && viewEntity.Entity.trim().length > 0) {
+        return viewEntity.Entity.trim();
+    }
+    return '';
+}
+
+function resolveProjectLinkHookProvider(
+    hookProvider: IMetadataProvider | null | undefined,
+    contextUser: UserInfo | null | undefined
+): IMetadataProvider | null {
+    return (
+        hookProvider ??
+        contextUser?.OwningProvider ??
+        Metadata.Provider ?? // global-provider-ok: fallback when provider is not attached to hook or user
+        null
+    );
+}
+
+interface ParsedProjectLinkTargetKey {
+    readonly Key: CompositeKey;
+    readonly NormalizedKey: string;
+}
+
+interface PendingProjectLinkEntityBatch {
+    readonly Entity: EntityInfo;
+    readonly UniqueKeys: Map<string, CompositeKey>;
+    readonly Rows: Array<{ readonly RowIndex: number; readonly NormalizedKey: string }>;
+}
+
+function isValidLinkPkValue(pk: EntityFieldInfo, value: string): boolean {
+    const sqlType = (pk.Type ?? '').trim().toLowerCase();
+    if (sqlType === 'uniqueidentifier' || sqlType === 'uuid') {
+        return IsValidUUID(value);
+    }
+    if (pk.TSType === EntityFieldTSType.Number) {
+        return /^-?\d+(\.\d+)?$/.test(value) && Number.isFinite(Number(value));
+    }
+    return true;
+}
+
+function parseProjectLinkTargetKey(
+    entityInfo: EntityInfo,
+    rawRecordId: string | null | undefined
+): ParsedProjectLinkTargetKey | null {
+    const trimmed = typeof rawRecordId === 'string' ? rawRecordId.trim() : '';
+    const pks = entityInfo.PrimaryKeys;
+    if (!trimmed || !Array.isArray(pks) || pks.length === 0) {
+        return null;
+    }
+    let key: CompositeKey;
+    try {
+        key = CompositeKey.FromURLSegment(entityInfo, trimmed);
+    } catch {
+        return null;
+    }
+    if (!key.HasValue || key.KeyValuePairs.length !== pks.length) {
+        return null;
+    }
+    const parts: string[] = [];
+    for (const pk of pks) {
+        const kv = key.KeyValuePairs.find(
+            (pair) => pair.FieldName.trim().toLowerCase() === pk.Name.trim().toLowerCase()
+        );
+        if (!kv || kv.Value === null || kv.Value === undefined) {
+            return null;
+        }
+        const strVal = String(kv.Value).trim();
+        if (!strVal || !isValidLinkPkValue(pk, strVal)) {
+            return null;
+        }
+        parts.push(strVal.toLowerCase());
+    }
+    return { Key: key, NormalizedKey: parts.join('\u0000') };
+}
+
+function formatLinkPkLiteral(pk: EntityFieldInfo, value: unknown): string | null {
+    const strVal = value != null ? String(value).trim() : '';
+    if (!strVal || !isValidLinkPkValue(pk, strVal)) {
+        return null;
+    }
+    if (pk.TSType === EntityFieldTSType.Number) {
+        return strVal;
+    }
+    return `'${EscapeSQLString(strVal)}'`;
+}
+
+function quoteLinkColumn(provider: IMetadataProvider, columnName: string): string {
+    if (provider instanceof DatabaseProviderBase) {
+        return provider.QuoteIdentifier(columnName);
+    }
+    return columnName;
+}
+
+function buildLinkTargetBatchFilter(
+    entityInfo: EntityInfo,
+    keys: readonly CompositeKey[],
+    provider: IMetadataProvider
+): string | null {
+    if (keys.length === 0 || entityInfo.PrimaryKeys.length === 0) {
+        return null;
+    }
+    if (entityInfo.PrimaryKeys.length === 1) {
+        const pk = entityInfo.FirstPrimaryKey; // first-pk-ok: single-column PK branch (PrimaryKeys.length === 1)
+        const col = quoteLinkColumn(provider, pk.Name);
+        const literals: string[] = [];
+        for (const key of keys) {
+            const lit = formatLinkPkLiteral(pk, key.KeyValuePairs[0]?.Value);
+            if (lit) {
+                literals.push(lit);
+            }
+        }
+        return literals.length > 0 ? `${col} IN (${literals.join(',')})` : null;
+    }
+    const clauses: string[] = [];
+    for (const key of keys) {
+        const conjuncts: string[] = [];
+        let valid = true;
+        for (const pk of entityInfo.PrimaryKeys) {
+            const kv = key.KeyValuePairs.find(
+                (pair) => pair.FieldName.trim().toLowerCase() === pk.Name.trim().toLowerCase()
+            );
+            const lit = formatLinkPkLiteral(pk, kv?.Value);
+            if (!lit) {
+                valid = false;
+                break;
+            }
+            conjuncts.push(`${quoteLinkColumn(provider, pk.Name)} = ${lit}`);
+        }
+        if (valid && conjuncts.length > 0) {
+            clauses.push(`(${conjuncts.join(' AND ')})`);
+        }
+    }
+    return clauses.length > 0 ? `(${clauses.join(' OR ')})` : null;
+}
+
+function normalizeLinkResultRowKey(entityInfo: EntityInfo, row: Record<string, unknown>): string | null {
+    if (!row || typeof row !== 'object') {
+        return null;
+    }
+    let key: CompositeKey;
+    try {
+        key = CompositeKey.FromEntityRecord(entityInfo, row);
+    } catch {
+        return null;
+    }
+    const parts: string[] = [];
+    for (const pk of entityInfo.PrimaryKeys) {
+        const kv = key.KeyValuePairs.find(
+            (pair) => pair.FieldName.trim().toLowerCase() === pk.Name.trim().toLowerCase()
+        );
+        if (!kv || kv.Value === null || kv.Value === undefined) {
+            return null;
+        }
+        const strVal = String(kv.Value).trim();
+        if (!strVal) {
+            return null;
+        }
+        parts.push(strVal.toLowerCase());
+    }
+    return parts.join('\u0000');
+}
+
+function resolveLinkTargetEntity(provider: IMetadataProvider, entityId: string): EntityInfo | null {
+    if (typeof provider.EntityByID === 'function') {
+        const found = provider.EntityByID(entityId);
+        if (found) {
+            return found;
+        }
+    }
+    if (Array.isArray(provider.Entities)) {
+        return provider.Entities.find((e) => UUIDsEqual(e.ID, entityId)) ?? null;
+    }
+    return null;
+}
+
+function linkProviderHasConfiguredPermissions(provider: IMetadataProvider): boolean {
+    return Array.isArray(provider.Entities) && provider.Entities.some(
+        (e) => Array.isArray(e.Permissions) && e.Permissions.length > 0
+    );
+}
+
+/**
+ * Evaluates target-record readability for `MJ: Project Record Links` rows (`F-41`).
+ * Never drops rows (Project readability is enforced by RLS), but masks `DisplayLabel` and `Notes`
+ * to `null` whenever `contextUser` cannot read the linked `(EntityID, RecordID)` target record.
+ */
+export async function EvaluateProjectRecordLinkRows(
+    rows: readonly unknown[],
+    _params: RunViewParams,
+    contextUser: UserInfo,
+    provider: IMetadataProvider
+): Promise<ProjectRecordLinkRowDecision[]> {
+    if (rows.length === 0) {
+        return [];
+    }
+    if (isProjectLinkReadExemptUser(contextUser)) {
+        return rows.map(() => ({ Action: 'Keep' }));
+    }
+
+    const hasPerms = linkProviderHasConfiguredPermissions(provider);
+    const maskRow = (row: unknown): ProjectRecordLinkRowDecision => ({
+        Action: 'Transform',
+        Row: blankMaskedFieldsOnRow(row),
+    });
+
+    const decisions: Array<ProjectRecordLinkRowDecision | null> = new Array(rows.length).fill(null);
+    const pendingByEntity = new UUIDMap<PendingProjectLinkEntityBatch>();
+
+    for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        const entityId = readRowStringField(row, 'EntityID');
+        const recordId = readRowStringField(row, 'RecordID');
+        if (!entityId || !recordId) {
+            decisions[i] = maskRow(row);
+            continue;
+        }
+        const entityInfo = resolveLinkTargetEntity(provider, entityId);
+        if (!entityInfo) {
+            decisions[i] = maskRow(row);
+            continue;
+        }
+        if (hasPerms && !entityInfo.GetUserPermisions(contextUser)?.CanRead) {
+            decisions[i] = maskRow(row);
+            continue;
+        }
+        const parsed = parseProjectLinkTargetKey(entityInfo, recordId);
+        if (!parsed) {
+            decisions[i] = maskRow(row);
+            continue;
+        }
+        let batch = pendingByEntity.Get(entityInfo.ID);
+        if (!batch) {
+            batch = { Entity: entityInfo, UniqueKeys: new Map<string, CompositeKey>(), Rows: [] };
+            pendingByEntity.Set(entityInfo.ID, batch);
+        }
+        if (!batch.UniqueKeys.has(parsed.NormalizedKey)) {
+            batch.UniqueKeys.set(parsed.NormalizedKey, parsed.Key);
+        }
+        batch.Rows.push({ RowIndex: i, NormalizedKey: parsed.NormalizedKey });
+    }
+
+    if (pendingByEntity.Size > 0) {
+        const visibleByEntity = await verifyReadableProjectLinkTargets(pendingByEntity, contextUser, provider);
+        for (const [, batch] of pendingByEntity) {
+            const visibleSet = visibleByEntity?.Get(batch.Entity.ID);
+            for (const entry of batch.Rows) {
+                decisions[entry.RowIndex] =
+                    visibleSet && visibleSet.has(entry.NormalizedKey)
+                        ? { Action: 'Keep' }
+                        : maskRow(rows[entry.RowIndex]);
+            }
+        }
+    }
+
+    return decisions.map((d, idx) => d ?? maskRow(rows[idx]));
+}
+
+async function verifyReadableProjectLinkTargets(
+    pendingByEntity: UUIDMap<PendingProjectLinkEntityBatch>,
+    contextUser: UserInfo,
+    provider: IMetadataProvider
+): Promise<UUIDMap<Set<string>> | null> {
+    const batchParams: RunViewParams[] = [];
+    const chunkMeta: Array<{ Entity: EntityInfo; EntityId: string }> = [];
+    for (const [, batch] of pendingByEntity) {
+        const pkFields = batch.Entity.PrimaryKeys.map((pk) => pk.Name);
+        const allKeys = Array.from(batch.UniqueKeys.values());
+        for (let offset = 0; offset < allKeys.length; offset += PROJECT_LINK_TARGET_VERIFY_CHUNK_SIZE) {
+            const keyChunk = allKeys.slice(offset, offset + PROJECT_LINK_TARGET_VERIFY_CHUNK_SIZE);
+            const filter = buildLinkTargetBatchFilter(batch.Entity, keyChunk, provider);
+            if (!filter) {
+                continue;
+            }
+            batchParams.push({
+                EntityName: batch.Entity.Name,
+                ExtraFilter: filter,
+                Fields: pkFields,
+                ResultType: 'simple',
+                IgnoreMaxRows: true,
+                SkipTotalRowCount: true,
+            });
+            chunkMeta.push({ Entity: batch.Entity, EntityId: batch.Entity.ID });
+        }
+    }
+    if (batchParams.length === 0) {
+        return null;
+    }
+
+    const visibleByEntity = new UUIDMap<Set<string>>();
+    try {
+        const results = await RunView.FromMetadataProvider(provider).RunViews<Record<string, unknown>>(
+            batchParams,
+            contextUser
+        );
+        if (!Array.isArray(results) || results.length !== batchParams.length) {
+            LogError('MJProjectRecordLinkEntityServer: target verification RunViews length mismatch; failing closed.');
+            return null;
+        }
+        for (let i = 0; i < results.length; i++) {
+            const res = results[i];
+            const meta = chunkMeta[i];
+            if (!res?.Success || !Array.isArray(res.Results)) {
+                LogError(
+                    `MJProjectRecordLinkEntityServer: target verification failed for '${meta.Entity.Name}'; masking links: ${
+                        res?.ErrorMessage ?? 'unknown error'
+                    }`
+                );
+                continue;
+            }
+            let visibleSet = visibleByEntity.Get(meta.EntityId);
+            if (!visibleSet) {
+                visibleSet = new Set<string>();
+                visibleByEntity.Set(meta.EntityId, visibleSet);
+            }
+            for (const row of res.Results) {
+                const normalized = normalizeLinkResultRowKey(meta.Entity, row);
+                if (normalized) {
+                    visibleSet.add(normalized);
+                }
+            }
+        }
+        return visibleByEntity;
+    } catch (error) {
+        LogError(
+            `MJProjectRecordLinkEntityServer: target verification threw; masking links: ${
+                error instanceof Error ? error.message : String(error)
+            }`
+        );
+        return null;
+    }
+}
+
+export const ProjectRecordLinkPreRunViewHook: PreRunViewHook = (params, contextUser) => {
+    if (resolveProjectLinkRunViewEntityName(params).toLowerCase() !== PROJECT_RECORD_LINKS_ENTITY_NAME.toLowerCase()) {
+        return params;
+    }
+    if (isProjectLinkReadExemptUser(contextUser)) {
+        return params;
+    }
+    if (!Array.isArray(params.Fields) || params.Fields.length === 0) {
+        return params;
+    }
+    const existingLower = new Set(params.Fields.map((f) => f.trim().toLowerCase()));
+    const added: string[] = [];
+    for (const reqField of ['ID', 'EntityID', 'RecordID']) {
+        if (!existingLower.has(reqField.toLowerCase())) {
+            added.push(reqField);
+        }
+    }
+    if (added.length === 0) {
+        return params;
+    }
+    const origCopy = [...params.Fields];
+    const updated: RunViewParams = { ...params, Fields: [...params.Fields, ...added] };
+    getOriginalFieldsWeakMap().set(updated, origCopy);
+    return updated;
+};
+
+export const ProjectRecordLinkPostRunViewHook: PostRunViewHook = async (
+    params,
+    result,
+    contextUser,
+    hookProvider
+): Promise<RunViewResult> => {
+    if (resolveProjectLinkRunViewEntityName(params).toLowerCase() !== PROJECT_RECORD_LINKS_ENTITY_NAME.toLowerCase()) {
+        return result;
+    }
+    const originalFields = getOriginalFieldsWeakMap().get(params);
+    if (originalFields) {
+        getOriginalFieldsWeakMap().delete(params);
+    }
+    if (!result.Success || !Array.isArray(result.Results) || result.Results.length === 0) {
+        return result;
+    }
+    if (isProjectLinkReadExemptUser(contextUser)) {
+        return result;
+    }
+    const provider = resolveProjectLinkHookProvider(hookProvider, contextUser);
+    const decisions =
+        provider && contextUser
+            ? await EvaluateProjectRecordLinkRows(result.Results, params, contextUser, provider)
+            : result.Results.map((row): ProjectRecordLinkRowDecision => ({
+                  Action: 'Transform',
+                  Row: blankMaskedFieldsOnRow(row),
+              }));
+
+    const allowedOriginalLower = originalFields
+        ? new Set(originalFields.map((f) => f.trim().toLowerCase()))
+        : null;
+
+    const transformedResults = result.Results.map((row, idx) => {
+        const decision = decisions[idx];
+        const nextRow = decision?.Action === 'Transform' ? decision.Row : row;
+        if (!allowedOriginalLower || !nextRow || typeof nextRow !== 'object' || nextRow instanceof BaseEntity) {
+            return nextRow;
+        }
+        const stripped: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(nextRow as Record<string, unknown>)) {
+            if (allowedOriginalLower.has(k.trim().toLowerCase())) {
+                stripped[k] = v;
+            }
+        }
+        return stripped;
+    });
+
+    return { ...result, Results: transformedResults };
+};
+
+/** Direct-load (`InnerLoad`) masking check for `MJProjectRecordLinkEntityServer`. */
+export async function EnforceProjectRecordLinkDirectLoadMasking(
+    entity: BaseEntity,
+    contextUser: UserInfo | undefined,
+    provider: IMetadataProvider | null | undefined
+): Promise<boolean> {
+    if (isProjectLinkReadExemptUser(contextUser)) {
+        return true;
+    }
+    const resolvedProvider = resolveProjectLinkHookProvider(provider, contextUser);
+    if (!resolvedProvider || !contextUser) {
+        blankMaskedFieldsOnRow(entity);
+        return true;
+    }
+    await EvaluateProjectRecordLinkRows(
+        [entity],
+        { EntityName: PROJECT_RECORD_LINKS_ENTITY_NAME },
+        contextUser,
+        resolvedProvider
+    );
+    return true;
+}
+
+/**
+ * Single-record GraphQL checker for `MJProjectRecordLink(ID)` (`F-41`): masks `DisplayLabel` and
+ * `Notes` in place whenever the caller cannot read the linked `(EntityID, RecordID)` target record.
+ */
+export async function CheckSingleProjectRecordLinkReadAccess(
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+    _entityName: string,
+    record: Record<string, unknown>
+): Promise<boolean> {
+    if (isProjectLinkReadExemptUser(contextUser)) {
+        return true;
+    }
+    const resolvedProvider = resolveProjectLinkHookProvider(provider, contextUser);
+    if (!resolvedProvider) {
+        for (const fieldName of PROJECT_RECORD_LINK_MASKED_FIELDS) {
+            if (Object.prototype.hasOwnProperty.call(record, fieldName)) {
+                record[fieldName] = null;
+            }
+        }
+        return true;
+    }
+    const decisions = await EvaluateProjectRecordLinkRows(
+        [record],
+        { EntityName: PROJECT_RECORD_LINKS_ENTITY_NAME },
+        contextUser,
+        resolvedProvider
+    );
+    if (decisions[0]?.Action === 'Transform') {
+        for (const fieldName of PROJECT_RECORD_LINK_MASKED_FIELDS) {
+            if (Object.prototype.hasOwnProperty.call(record, fieldName)) {
+                record[fieldName] = null;
+            }
+        }
+    }
+    return true;
+}
+
+/** Registers `PreRunView`, `PostRunView`, `PostRunViewProtectedEntity`, and single-record checker for `MJ: Project Record Links`. Idempotent. */
+export function EnsureProjectRecordLinkReadHookRegistered(): void {
+    const store = GetGlobalObjectStore();
+    if (store?.[PROJECT_LINK_HOOK_REGISTERED_KEY]) {
+        return;
+    }
+    if (store) {
+        store[PROJECT_LINK_HOOK_REGISTERED_KEY] = true;
+    }
+    RegisterPostRunViewProtectedEntity(PROJECT_RECORD_LINKS_ENTITY_NAME);
+    RegisterDataHook('PreRunView', ProjectRecordLinkPreRunViewHook);
+    RegisterDataHook('PostRunView', ProjectRecordLinkPostRunViewHook);
+    RegisterEntitySingleRecordReadChecker(
+        PROJECT_RECORD_LINKS_ENTITY_NAME,
+        CheckSingleProjectRecordLinkReadAccess
+    );
+}
+
+EnsureProjectRecordLinkReadHookRegistered();
 
 function isMetadataProvider(candidate: unknown): candidate is IMetadataProvider {
     return Boolean(
@@ -40,6 +646,26 @@ function isMetadataProvider(candidate: unknown): candidate is IMetadataProvider 
  */
 @RegisterClass(BaseEntity, 'MJ: Project Record Links')
 export class MJProjectRecordLinkEntityServer extends MJProjectRecordLinkEntity {
+    public override async Load(
+        ID: string,
+        EntityRelationshipsToLoad?: string[]
+    ): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: Project Record Links' has the single key ID
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
+    public override async InnerLoad(
+        compositeKey: CompositeKey,
+        EntityRelationshipsToLoad?: string[]
+    ): Promise<boolean> {
+        const loaded = await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+        if (!loaded) {
+            return false;
+        }
+        const provider = this.resolveMetadataProvider();
+        return EnforceProjectRecordLinkDirectLoadMasking(this, this.ContextCurrentUser, provider);
+    }
+
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         if (!options?.ReplayOnly) {
             const provider = this.resolveMetadataProvider();

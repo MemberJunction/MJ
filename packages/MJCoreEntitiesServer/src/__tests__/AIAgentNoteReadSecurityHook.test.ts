@@ -35,6 +35,13 @@ const AGENT_PRIVATE_A = '77777777-0000-4000-8000-000000000002';
 
 const ENT_NOTES = '88888888-0000-4000-8000-000000000001';
 const ENT_AGENTS = '88888888-0000-4000-8000-000000000002';
+const ENT_USERS = '88888888-0000-4000-8000-000000000003';
+const ENT_CONVERSATIONS = '88888888-0000-4000-8000-000000000004';
+const ENT_PROJECTS = '88888888-0000-4000-8000-000000000005';
+const CONV_A = '99999999-0000-4000-8000-000000000001';
+const CONV_B = '99999999-0000-4000-8000-000000000002';
+const PROJ_A = 'aaaaaaaa-1111-4000-8000-000000000001';
+const PROJ_B = 'aaaaaaaa-1111-4000-8000-000000000002';
 
 function makeUser(
     id: string,
@@ -67,6 +74,27 @@ function makeProvider(dialect: 'sqlserver' | 'postgresql' = 'sqlserver'): IMetad
             BaseTable: 'AIAgent',
             BaseView: 'vwAIAgents',
             Fields: [new EntityFieldInfo({ ID: 'f2', EntityID: ENT_AGENTS, Name: 'ID', IsPrimaryKey: true, Sequence: 1 })],
+        }),
+        new EntityInfo({
+            ID: ENT_USERS,
+            Name: 'MJ: Users',
+            BaseTable: 'User',
+            BaseView: 'vwUsers',
+            Fields: [new EntityFieldInfo({ ID: 'f3', EntityID: ENT_USERS, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 })],
+        }),
+        new EntityInfo({
+            ID: ENT_CONVERSATIONS,
+            Name: 'MJ: Conversations',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [new EntityFieldInfo({ ID: 'f4', EntityID: ENT_CONVERSATIONS, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 })],
+        }),
+        new EntityInfo({
+            ID: ENT_PROJECTS,
+            Name: 'MJ: Projects',
+            BaseTable: 'Project',
+            BaseView: 'vwProjects',
+            Fields: [new EntityFieldInfo({ ID: 'f5', EntityID: ENT_PROJECTS, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 })],
         }),
     ];
     const obj = Object.create(DatabaseProviderBase.prototype) as DatabaseProviderBase;
@@ -108,7 +136,15 @@ describe('AIAgentNoteReadSecurityHook', () => {
             msProvider,
         );
         expect(GetServerSecurityPredicates(msUpdated)).toEqual([`([UserID] = '${USER_B}' OR [UserID] IS NULL)`]);
-        expect(msUpdated.Fields).toEqual(['ID', 'Note', 'UserID', 'AgentID']);
+        expect(msUpdated.Fields).toEqual([
+            'ID',
+            'Note',
+            'UserID',
+            'AgentID',
+            'PrimaryScopeEntityID',
+            'PrimaryScopeRecordID',
+            'SourceConversationID',
+        ]);
 
         const pgProvider = makeProvider('postgresql');
         const pgUpdated = await AIAgentNotePreRunViewHook(
@@ -285,5 +321,55 @@ describe('AIAgentNoteReadSecurityHook', () => {
             expect(countPost.TotalRowCount).toBe(50000);
         }
         expect(runViewSpy).not.toHaveBeenCalled();
+    });
+
+    it('F-03: blocks UserID=NULL returning-visitor recaps and scoped notes when caller cannot read SourceConversationID or PrimaryScopeRecordID', async () => {
+        const provider = makeProvider('sqlserver');
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunViews: async (paramsList: RunViewParams[]) =>
+                paramsList.map((params) => {
+                    if (params.EntityName === 'MJ: AI Agents') {
+                        return { Success: true, Results: [{ ID: AGENT_PUBLIC }], RowCount: 1, TotalRowCount: 1 };
+                    }
+                    if (params.EntityName === 'MJ: Conversations') {
+                        return { Success: true, Results: [{ ID: CONV_B }], RowCount: 1, TotalRowCount: 1 };
+                    }
+                    if (params.EntityName === 'MJ: Projects') {
+                        return { Success: true, Results: [{ ID: PROJ_B }], RowCount: 1, TotalRowCount: 1 };
+                    }
+                    return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0 };
+                }),
+        } as unknown as RunView);
+
+        const rows = [
+            // 0: Returning-visitor recap of Victim A's private conversation (scoped to User A) -> DROP
+            { ID: 'n-recap-victim-user', UserID: null, AgentID: AGENT_PUBLIC, PrimaryScopeEntityID: ENT_USERS, PrimaryScopeRecordID: USER_A, SourceConversationID: CONV_A },
+            // 1: Returning-visitor recap of anonymous visitor's conversation -> DROP
+            { ID: 'n-recap-anon', UserID: null, AgentID: AGENT_PUBLIC, PrimaryScopeEntityID: ENT_CONVERSATIONS, PrimaryScopeRecordID: CONV_A, SourceConversationID: CONV_A },
+            // 2: Opaque entity-less visitor scope key -> DROP
+            { ID: 'n-opaque-scope', UserID: null, AgentID: AGENT_PUBLIC, PrimaryScopeEntityID: null, PrimaryScopeRecordID: 'visitor-abc-123', SourceConversationID: null },
+            // 3: Readable project scope BUT unreadable SourceConversationID -> DROP (AND semantics)
+            { ID: 'n-mixed-scope', UserID: null, AgentID: AGENT_PUBLIC, PrimaryScopeEntityID: ENT_PROJECTS, PrimaryScopeRecordID: PROJ_B, SourceConversationID: CONV_A },
+            // 4: Unreadable project scope (no SourceConversationID) -> DROP
+            { ID: 'n-unreadable-proj', UserID: null, AgentID: AGENT_PUBLIC, PrimaryScopeEntityID: ENT_PROJECTS, PrimaryScopeRecordID: PROJ_A, SourceConversationID: null },
+            // 5: Caller's own readable SourceConversationID + own User scope -> KEEP
+            { ID: 'n-own-recap', UserID: null, AgentID: AGENT_PUBLIC, PrimaryScopeEntityID: ENT_USERS, PrimaryScopeRecordID: USER_B, SourceConversationID: CONV_B },
+            // 6: Readable project scope + readable SourceConversationID -> KEEP
+            { ID: 'n-readable-proj', UserID: null, AgentID: AGENT_PUBLIC, PrimaryScopeEntityID: ENT_PROJECTS, PrimaryScopeRecordID: PROJ_B, SourceConversationID: CONV_B },
+            // 7: Unscoped shared catalog agent note -> KEEP
+            { ID: 'n-catalog-shared', UserID: null, AgentID: AGENT_PUBLIC, PrimaryScopeEntityID: null, PrimaryScopeRecordID: null, SourceConversationID: null },
+        ];
+
+        const decisions = await EvaluateAIAgentNoteRows(rows, { EntityName: 'MJ: AI Agent Notes' }, userB, provider);
+        expect(decisions.map((d) => d.Action)).toEqual([
+            'Drop',
+            'Drop',
+            'Drop',
+            'Drop',
+            'Drop',
+            'Keep',
+            'Keep',
+            'Keep',
+        ]);
     });
 });

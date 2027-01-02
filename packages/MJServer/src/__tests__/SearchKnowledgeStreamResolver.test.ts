@@ -48,8 +48,13 @@ vi.mock('type-graphql', () => {
 
 import type { PubSubEngine } from 'type-graphql';
 import type { UserInfo } from '@memberjunction/core';
-import { SearchKnowledgeStreamResolver, SearchStreamNotification } from '../resolvers/SearchKnowledgeStreamResolver.js';
-import type { UserPayload } from '../types.js';
+import {
+    SearchKnowledgeStreamResolver,
+    SearchStreamEventsFilter,
+    SearchStreamNotification,
+    type SearchStreamTopicPayload,
+} from '../resolvers/SearchKnowledgeStreamResolver.js';
+import type { AppContext, UserPayload } from '../types.js';
 
 class TestStreamResolver extends SearchKnowledgeStreamResolver {
     protected override GetUserFromPayload(_userPayload: UserPayload): UserInfo | undefined {
@@ -157,5 +162,72 @@ describe('SearchKnowledgeStreamResolver — the scope permission gate runs befor
         expect(result.Success).toBe(true);
         expect(resolveEffectivePermission).toHaveBeenCalledTimes(2);
         await vi.waitFor(() => expect(streamCalls.count).toBe(1), { timeout: 500, interval: 5 });
+    });
+});
+
+describe('SearchKnowledgeStreamResolver — F-12 owner-scoped SearchStreamEvents subscription', () => {
+    const STREAM_ID = '11111111-1111-4111-8111-111111111111';
+    const OTHER_STREAM_ID = '22222222-2222-4222-8222-222222222222';
+    const ALICE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const BOB_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const SHARED_ANON_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+    const ctxFor = (user: UserInfo | undefined): AppContext => ({
+        userPayload: user ? { email: user.Email, userRecord: user } : undefined,
+    } as unknown as AppContext);
+
+    it('stamps OwnerKey onto published stream envelopes and strips OwnerKey on GraphQL delivery', async () => {
+        const published = (await publishedFor([
+            { phase: 'final', results: [], sourceCounts: { Vector: 0, FullText: 0, Entity: 0, Storage: 0 }, elapsedMs: 2 },
+        ])) as SearchStreamTopicPayload[];
+
+        expect(published[0].OwnerKey).toBe('test-user-id');
+
+        const projected = new SearchKnowledgeStreamResolver().SearchStreamEvents(published[0], published[0].StreamID);
+        expect('OwnerKey' in projected).toBe(false);
+        expect(projected.StreamID).toBe(published[0].StreamID);
+    });
+
+    it('SearchStreamEventsFilter enforces BOTH StreamID and owner principal key (fail-closed)', () => {
+        const alice = { ID: ALICE_ID, Email: 'alice@example.com' } as UserInfo;
+        const bob = { ID: BOB_ID, Email: 'bob@example.com' } as UserInfo;
+        const payload: SearchStreamTopicPayload = {
+            StreamID: STREAM_ID,
+            Phase: 'final',
+            OwnerKey: ALICE_ID,
+        };
+
+        expect(SearchStreamEventsFilter({ payload, args: { streamID: STREAM_ID }, context: ctxFor(alice) })).toBe(true);
+        // Bob cannot subscribe to Alice's stream even with the exact StreamID UUID
+        expect(SearchStreamEventsFilter({ payload, args: { streamID: STREAM_ID }, context: ctxFor(bob) })).toBe(false);
+        // Wrong streamID does not match even for Alice
+        expect(SearchStreamEventsFilter({ payload, args: { streamID: OTHER_STREAM_ID }, context: ctxFor(alice) })).toBe(false);
+        // Missing OwnerKey or missing subscriber fails closed
+        expect(SearchStreamEventsFilter({ payload: { ...payload, OwnerKey: '' }, args: { streamID: STREAM_ID }, context: ctxFor(alice) })).toBe(false);
+        expect(SearchStreamEventsFilter({ payload, args: { streamID: STREAM_ID }, context: ctxFor(undefined) })).toBe(false);
+    });
+
+    it('isolates two anonymous magic-link guests sharing SHARED_ANONYMOUS_USER_ID by per-session scope identity', () => {
+        const guestA = {
+            ID: SHARED_ANON_ID,
+            Email: 'guest@magic-link.local',
+            IsMagicLinkAnonymous: true,
+            MagicLinkScope: { ResourceID: 'res-A' },
+        } as unknown as UserInfo;
+        const guestB = {
+            ID: SHARED_ANON_ID,
+            Email: 'guest@magic-link.local',
+            IsMagicLinkAnonymous: true,
+            MagicLinkScope: { ResourceID: 'res-B' },
+        } as unknown as UserInfo;
+
+        const payload: SearchStreamTopicPayload = {
+            StreamID: STREAM_ID,
+            Phase: 'final',
+            OwnerKey: `${SHARED_ANON_ID.toLowerCase()}|res-A`,
+        };
+
+        expect(SearchStreamEventsFilter({ payload, args: { streamID: STREAM_ID }, context: ctxFor(guestA) })).toBe(true);
+        expect(SearchStreamEventsFilter({ payload, args: { streamID: STREAM_ID }, context: ctxFor(guestB) })).toBe(false);
     });
 });

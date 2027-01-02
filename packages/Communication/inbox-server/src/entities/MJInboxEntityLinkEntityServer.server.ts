@@ -3,14 +3,21 @@ import {
   BaseEntity,
   BaseEntityResult,
   CompositeKey,
+  RunView,
   type EntityDeleteOptions,
   type EntitySaveOptions,
+  type IEntityDataProvider,
+  type IMetadataProvider,
   ValidationErrorInfo,
   ValidationErrorType,
   type ValidationResult,
 } from '@memberjunction/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { MJInboxEntityLinkEntity } from '@memberjunction/core-entities';
+import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import {
+  MJInboxEntityLinkEntity,
+  type MJInboxMessageEntity,
+  type MJInboxThreadEntity,
+} from '@memberjunction/core-entities';
 import { IsInboxServerWriteAuthorized } from './inbox-server-scope.js';
 import {
   EnforceAgentInboxDirectLoad,
@@ -80,14 +87,15 @@ export class MJInboxEntityLinkEntityServer extends MJInboxEntityLinkEntity {
     await EnforceAgentInboxDirectWrite(this, 'MJ: Inbox Entity Links');
     const violation = this.checkLinkIntegrity();
     if (violation) {
-      const result = new BaseEntityResult();
-      result.Success = false;
-      result.Type = this.IsSaved ? 'update' : 'create';
-      result.Message = violation.Message;
-      result.StartedAt = new Date();
-      result.EndedAt = new Date();
-      this.RegisterResultHistoryEntry(result);
+      this.recordRefusal(this.IsSaved ? 'update' : 'create', violation.Message);
       return false;
+    }
+    if (!IsInboxServerWriteAuthorized('MJ: Inbox Entity Links', this.ContextCurrentUser)) {
+      const targetViolation = await this.checkLinkTargetIntegrity();
+      if (targetViolation) {
+        this.recordRefusal(this.IsSaved ? 'update' : 'create', targetViolation.Message);
+        return false;
+      }
     }
     return super.Save(options);
   }
@@ -144,9 +152,107 @@ export class MJInboxEntityLinkEntityServer extends MJInboxEntityLinkEntity {
     return null;
   }
 
+  /**
+   * Async target integrity check (`F-15` / `L5`) verifying the caller owns/can read the
+   * referenced `ThreadID`, optional `MessageID`, and target `(TargetEntityID, TargetRecordID)`
+   * before persisting a direct `MJ: Inbox Entity Links` create/update.
+   */
+  private async checkLinkTargetIntegrity(): Promise<ValidationErrorInfo | null> {
+    const opaqueError = 'Referenced Inbox thread, message, or target record is not accessible.';
+    const actor = this.ContextCurrentUser;
+    const provider = this.ProviderToUse;
+    if (!actor?.ID || !isMetadataProvider(provider) || !this.ThreadID) {
+      return this.failField('ThreadID', opaqueError);
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const threadRes = await rv.RunView<Pick<MJInboxThreadEntity, 'ID' | 'OwnerUserID'>>(
+      {
+        EntityName: 'MJ: Inbox Threads',
+        Fields: ['ID', 'OwnerUserID'],
+        ExtraFilter: `ID = '${EscapeSQLString(this.ThreadID)}'`,
+        MaxRows: 1,
+        BypassCache: true,
+        ResultType: 'simple',
+      },
+      actor,
+    );
+    const thread = threadRes.Success ? threadRes.Results?.[0] : undefined;
+    if (!thread || !thread.OwnerUserID || !UUIDsEqual(thread.OwnerUserID, actor.ID)) {
+      return this.failField('ThreadID', opaqueError);
+    }
+
+    if (this.MessageID) {
+      const msgRes = await rv.RunView<Pick<MJInboxMessageEntity, 'ID' | 'ThreadID' | 'OwnerUserID'>>(
+        {
+          EntityName: 'MJ: Inbox Messages',
+          Fields: ['ID', 'ThreadID', 'OwnerUserID'],
+          ExtraFilter: `ID = '${EscapeSQLString(this.MessageID)}'`,
+          MaxRows: 1,
+          BypassCache: true,
+          ResultType: 'simple',
+        },
+        actor,
+      );
+      const msg = msgRes.Success ? msgRes.Results?.[0] : undefined;
+      if (
+        !msg ||
+        !UUIDsEqual(msg.ThreadID, this.ThreadID) ||
+        !msg.OwnerUserID ||
+        !UUIDsEqual(msg.OwnerUserID, actor.ID)
+      ) {
+        return this.failField('MessageID', opaqueError);
+      }
+    }
+
+    if (!this.TargetEntityID || !this.TargetRecordID) {
+      return this.failField('TargetRecordID', opaqueError);
+    }
+    const targetEntity = provider.Entities.find((e) => UUIDsEqual(e.ID, this.TargetEntityID));
+    if (!targetEntity || !targetEntity.GetUserPermisions(actor).CanRead) {
+      return this.failField('TargetEntityID', opaqueError);
+    }
+    const targetKey = CompositeKey.FromURLSegment(targetEntity, this.TargetRecordID);
+    if (targetKey.KeyValuePairs.length === 0) {
+      return this.failField('TargetRecordID', opaqueError);
+    }
+    const pkFields = targetEntity.PrimaryKeys.map((pk) => pk.Name);
+    const targetRes = await rv.RunView<Record<string, unknown>>(
+      {
+        EntityName: targetEntity.Name,
+        Fields: pkFields,
+        ExtraFilter: targetKey.ToWhereClause(),
+        MaxRows: 1,
+        BypassCache: true,
+        ResultType: 'simple',
+      },
+      actor,
+    );
+    if (!targetRes.Success || !targetRes.Results || targetRes.Results.length === 0) {
+      return this.failField('TargetRecordID', opaqueError);
+    }
+    return null;
+  }
+
+  private recordRefusal(type: 'create' | 'update' | 'delete', message: string): void {
+    const result = new BaseEntityResult();
+    result.Success = false;
+    result.Type = type;
+    result.Message = message;
+    result.StartedAt = new Date();
+    result.EndedAt = new Date();
+    this.RegisterResultHistoryEntry(result);
+  }
+
   private failField(fieldName: string, message: string): ValidationErrorInfo {
     return new ValidationErrorInfo(fieldName, message, null, ValidationErrorType.Failure);
   }
+}
+
+function isMetadataProvider(
+  p: IEntityDataProvider | null | undefined,
+): p is IEntityDataProvider & IMetadataProvider {
+  return Boolean(p && 'EntityByName' in p && typeof p.EntityByName === 'function' && 'Entities' in p);
 }
 
 function valuesEqual(a: unknown, b: unknown): boolean {

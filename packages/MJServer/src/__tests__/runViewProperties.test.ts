@@ -32,7 +32,7 @@ const CHAPTER = '11111111-1111-4111-8111-111111111111';
 const REFUSAL = 'View property "Chapter" is set by the server; a client value for it is refused.';
 
 function payload(): UserPayload {
-    return { email: 'tester@example.com', userRecord: { Email: 'tester@example.com' } as UserInfo } as UserPayload;
+    return { email: 'tester@example.com', userRecord: { ID: 'user-1', Email: 'tester@example.com' } as UserInfo } as UserPayload;
 }
 
 function entityStub() {
@@ -43,7 +43,7 @@ function userViewsEntityStub() {
     return { ...entityStub(), ID: 'ent-views', Name: 'MJ: User Views' };
 }
 
-const viewRow = { ID: VIEW_ID, Name: 'Chapter Things', Entity: ENTITY_NAME, EntityID: 'ent-1' };
+const viewRow = { ID: VIEW_ID, Name: 'Chapter Things', Entity: ENTITY_NAME, EntityID: 'ent-1', UserID: 'user-1' };
 
 /** Records the run params each resolver hands the provider; a run carrying Properties is refused like the provider would. */
 function recordingProvider() {

@@ -226,6 +226,17 @@
   },
   {
     "fields": {
+      "Name": "Feedback Reviewer: Rated Conversation Detail Ratings",
+      "Description": "Restricts Feedback Reviewer reads of MJ: Conversation Detail Ratings to ratings belonging to non-anchored, non-channel conversations.",
+      "FilterText": "EXISTS (SELECT 1 FROM [__mj].[ConversationDetail] [cd] INNER JOIN [__mj].[Conversation] [c] ON [c].[ID] = [cd].[ConversationID] WHERE [cd].[ID] = [ConversationDetailID] AND [c].[__mj_DeletedAt] IS NULL AND (([c].[AnchorType] IS NULL OR [c].[LinkedEntityID] IS NULL OR [c].[LinkedRecordID] IS NULL) AND ([c].[TypeID] IS NULL OR [c].[TypeID] <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"ConversationDetail\\\" cd INNER JOIN \\\"__mj\\\".\\\"Conversation\\\" c ON c.\\\"ID\\\" = cd.\\\"ConversationID\\\" WHERE cd.\\\"ID\\\" = \\\"ConversationDetailID\\\" AND c.\\\"__mj_DeletedAt\\\" IS NULL AND ((c.\\\"AnchorType\\\" IS NULL OR c.\\\"LinkedEntityID\\\" IS NULL OR c.\\\"LinkedRecordID\\\" IS NULL) AND (c.\\\"TypeID\\\" IS NULL OR c.\\\"TypeID\\\" <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "DE40784D-30A5-439D-B96E-7C595AC5821F"
+    }
+  },
+  {
+    "fields": {
       "Name": "Support Compliance: Scoped Conversations",
       "Description": "Restricts Support & Compliance reads to explicitly audited single-statement SupportAccessScope ({{SupportScopeUserID}} / {{SupportScopeConversationID}}) sessions (never ambient, never satisfiable via MagicLinkScope or APIKeyActingContext).",
       "FilterText": "(([AnchorType] IS NULL OR [LinkedEntityID] IS NULL OR [LinkedRecordID] IS NULL) AND ([UserID] = '{{SupportScopeUserID}}' OR [ID] = '{{SupportScopeConversationID}}'))",
@@ -287,9 +298,9 @@
   {
     "fields": {
       "Name": "UI: Agent Channel Participant Create",
-      "Description": "Restricts creating AgentChannelParticipant rows to self-enrollment or existing participants / channel owners.",
-      "FilterText": "([AgentChannelID] IN (SELECT [c].[ID] FROM [__mj].[Conversation] [c] WHERE [c].[__mj_DeletedAt] IS NULL) AND ([UserID] = '{{UserID}}' OR [AgentChannelID] IN (SELECT [c].[ID] FROM [__mj].[Conversation] [c] WHERE [c].[UserID] = '{{UserID}}' AND [c].[__mj_DeletedAt] IS NULL) OR [AgentChannelID] IN (SELECT [acp].[AgentChannelID] FROM [__mj].[AgentChannelParticipant] [acp] WHERE [acp].[UserID] = '{{UserID}}')))",
-      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"AgentChannelID\\\" IN (SELECT c.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"__mj_DeletedAt\\\" IS NULL) AND (\\\"UserID\\\" = '{{UserID}}' OR \\\"AgentChannelID\\\" IN (SELECT c.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"UserID\\\" = '{{UserID}}' AND c.\\\"__mj_DeletedAt\\\" IS NULL) OR \\\"AgentChannelID\\\" IN (SELECT acp.\\\"AgentChannelID\\\" FROM \\\"__mj\\\".\\\"AgentChannelParticipant\\\" acp WHERE acp.\\\"UserID\\\" = '{{UserID}}')))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+      "Description": "Restricts creating AgentChannelParticipant rows strictly to the owning channel creator or an existing Initiator participant (blocks arbitrary self-enrollment).",
+      "FilterText": "([AgentChannelID] IN (SELECT [c].[ID] FROM [__mj].[Conversation] [c] WHERE [c].[__mj_DeletedAt] IS NULL) AND '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' <> '{{UserID}}' AND '{{IsAnonymous}}' <> '1' AND ([AgentChannelID] IN (SELECT [c].[ID] FROM [__mj].[Conversation] [c] WHERE [c].[UserID] = '{{UserID}}' AND [c].[__mj_DeletedAt] IS NULL) OR [AgentChannelID] IN (SELECT [acp].[AgentChannelID] FROM [__mj].[AgentChannelParticipant] [acp] WHERE [acp].[UserID] = '{{UserID}}' AND [acp].[Role] = N'Initiator')))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"AgentChannelID\\\" IN (SELECT c.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"__mj_DeletedAt\\\" IS NULL) AND '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' <> '{{UserID}}' AND '{{IsAnonymous}}' <> '1' AND (\\\"AgentChannelID\\\" IN (SELECT c.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"UserID\\\" = '{{UserID}}' AND c.\\\"__mj_DeletedAt\\\" IS NULL) OR \\\"AgentChannelID\\\" IN (SELECT acp.\\\"AgentChannelID\\\" FROM \\\"__mj\\\".\\\"AgentChannelParticipant\\\" acp WHERE acp.\\\"UserID\\\" = '{{UserID}}' AND acp.\\\"Role\\\" = 'Initiator')))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
       "ID": "77BDB024-9D7F-4F50-92D6-139BD7F14551"

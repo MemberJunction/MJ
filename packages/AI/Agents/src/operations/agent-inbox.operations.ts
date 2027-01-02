@@ -31,10 +31,12 @@ import {
     BaseRemotableOperation,
     RemoteOperationError,
     RunView,
+    WellKnownUserSource,
     type IMetadataProvider,
     type RemoteOpServerContext,
     type UserInfo,
 } from '@memberjunction/core';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import type {
     MJAIAgentChannelPolicyRuleEntity,
     MJAIAgentEntity,
@@ -99,9 +101,9 @@ export async function LoadReadableAgentForUser(
     if (!loaded) {
         throw new RemoteOperationError('NOT_FOUND', 'Agent not found or not accessible.');
     }
-    // Fail closed against cross-user IDOR: derived personal agents (ParentID != null && OwnerUserID != null)
+    // Fail closed against cross-user IDOR: derived personal agents ((BaseAgentID || ParentID) && OwnerUserID)
     // are readable ONLY by their owner (or org admins). Root/shared platform agents remain readable via entity RBAC.
-    const isPersonalDerivedAgent = Boolean(agent.ParentID && agent.OwnerUserID);
+    const isPersonalDerivedAgent = Boolean((agent.BaseAgentID || agent.ParentID) && agent.OwnerUserID);
     if (isPersonalDerivedAgent && !UUIDsEqual(agent.OwnerUserID, user.ID) && !isAdminUser(user)) {
         throw new RemoteOperationError('FORBIDDEN', 'Not authorized to view this personal agent.');
     }
@@ -133,9 +135,13 @@ export class AgentInboxGetAgentOverviewServerOperation extends BaseRemotableOper
         const rv = RunView.FromMetadataProvider(provider);
         const escapedAgentId = EscapeSQLString(agent.ID);
         const escapedUserId = EscapeSQLString(user.ID);
-        const accountOwnerFilter = agent.ParentID && agent.OwnerUserID
+        const isPersonalDerivedAgent = Boolean((agent.BaseAgentID || agent.ParentID) && agent.OwnerUserID);
+        const accountOwnerFilter = isPersonalDerivedAgent
             ? `AgentID = '${escapedAgentId}' AND OwnerUserID = '${escapedUserId}' AND IsActive = 1`
             : `AgentID = '${escapedAgentId}' AND (OwnerUserID = '${escapedUserId}' OR AccountScope = 'Org Shared') AND IsActive = 1`;
+        const identityOwnerFilter = isAdminUser(user)
+            ? `AgentID = '${escapedAgentId}'`
+            : `AgentID = '${escapedAgentId}' AND (UserID IS NULL OR UserID = '${escapedUserId}')`;
 
         const [accountsRes, identitiesRes, policiesRes] = await Promise.all([
             rv.RunView<Pick<MJInboxAccountEntity, 'ID' | 'DisplayLabel' | 'AddressOrHandle' | 'IsActive'>>(
@@ -151,7 +157,7 @@ export class AgentInboxGetAgentOverviewServerOperation extends BaseRemotableOper
             rv.RunView<Pick<MJAIBridgeAgentIdentityEntity, 'ID' | 'IdentityType' | 'IdentityValue'>>(
                 {
                     EntityName: 'MJ: AI Bridge Agent Identities',
-                    ExtraFilter: `AgentID = '${escapedAgentId}'`,
+                    ExtraFilter: identityOwnerFilter,
                     Fields: ['ID', 'IdentityType', 'IdentityValue'],
                     MaxRows: 20,
                     ResultType: 'simple',
@@ -385,6 +391,14 @@ export class AgentInboxUpdateAgentHandleServerOperation extends BaseRemotableOpe
         const escapedAddr = EscapeSQLString(normalizedAddress);
         const escapedAgentId = EscapeSQLString(agent.ID);
 
+        // M2: Run global address uniqueness checks under the system user (returning only a conflict
+        // boolean, never cross-user row details) so RLS cannot be exploited to claim a taken address.
+        const duplicateCheckUser =
+            UserCache.Instance.GetSystemUser() ?? (await WellKnownUserSource.Instance.GetSystemUser(provider));
+        if (!duplicateCheckUser) {
+            throw new RemoteOperationError('EXECUTION_ERROR', 'Unable to verify address availability right now.');
+        }
+
         const [dupAgents, dupAccounts] = await Promise.all([
             rv.RunView<{ ID: string }>(
                 {
@@ -394,7 +408,7 @@ export class AgentInboxUpdateAgentHandleServerOperation extends BaseRemotableOpe
                     MaxRows: 1,
                     ResultType: 'simple',
                 },
-                user,
+                duplicateCheckUser,
             ),
             rv.RunView<{ ID: string }>(
                 {
@@ -404,7 +418,7 @@ export class AgentInboxUpdateAgentHandleServerOperation extends BaseRemotableOpe
                     MaxRows: 1,
                     ResultType: 'simple',
                 },
-                user,
+                duplicateCheckUser,
             ),
         ]);
 

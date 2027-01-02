@@ -9,11 +9,20 @@
  */
 
 import { Metadata, RunView, UserInfo, LogError, LogStatus, BaseEntity, CompositeKey, IMetadataProvider } from '@memberjunction/core';
+import { DescribeTokenEndpointFailure, EscapeSQLString, GetGlobalObjectStore, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { AuthServerDiscovery } from './AuthServerDiscovery.js';
 import { ClientRegistration } from './ClientRegistration.js';
 import { TokenManager } from './TokenManager.js';
 import { PKCEGenerator } from './PKCEGenerator.js';
 import { OAuthErrorMessages } from './ErrorMessages.js';
+import {
+    CONSUMED_PKCE_VERIFIER_SENTINEL,
+    IsAllowedMCPOAuthRedirectUrl,
+    SafeOAuthHttpFetch,
+    SealPKCECodeVerifier,
+    UnsealPKCECodeVerifier,
+    ValidateMCPOAuthEndpointUrl,
+} from './SafeOAuthHttpFetch.js';
 import type {
     OAuthTokenSet,
     OAuthAuthorizationState,
@@ -34,7 +43,50 @@ import { GetOAuthAuditLogger } from './OAuthAuditLogger.js';
 const ENTITY_OAUTH_AUTHORIZATION_STATES = 'MJ: O Auth Authorization States';
 
 /** Default authorization timeout in minutes */
-const DEFAULT_AUTH_TIMEOUT_MINUTES = 5;
+const DEFAULT_AUTH_TIMEOUT_MINUTES = 5; // 5-minute OAuth authorization code flow lifetime
+
+/** Maximum accepted length for an OAuth state parameter matching nvarchar(128) + margin. */
+const MAX_STATE_PARAMETER_LENGTH = 256; // Bounded length guard before SQL escaping
+
+/** Global object store key tracking in-flight / consumed MCP OAuth state IDs against TOCTOU races. */
+const CONSUMING_STATES_STORE_KEY = '___MCP_OAUTH_CONSUMED_STATES';
+
+function assertValidUuid(value: string, argName: string): string {
+    if (typeof value !== 'string' || !IsValidUUID(value)) {
+        throw new Error(`${argName} must be a valid UUID`);
+    }
+    return EscapeSQLString(value);
+}
+
+function getConsumedStatesMap(): Map<string, number> {
+    const store = GetGlobalObjectStore();
+    if (!store[CONSUMING_STATES_STORE_KEY]) {
+        store[CONSUMING_STATES_STORE_KEY] = new Map<string, number>();
+    }
+    return store[CONSUMING_STATES_STORE_KEY] as Map<string, number>;
+}
+
+/**
+ * Atomically reserves a state ID in memory before any async DB/network step so concurrent
+ * callbacks with the same state parameter cannot race past the `Pending` check (TOCTOU).
+ */
+function tryClaimStateInMemory(stateId: string, expiresAtMs: number): boolean {
+    const map = getConsumedStatesMap();
+    const now = Date.now();
+    for (const [key, exp] of map.entries()) {
+        if (exp <= now) {
+            map.delete(key);
+        }
+    }
+    const normalized = stateId.trim().toLowerCase();
+    if (map.has(normalized)) {
+        return false;
+    }
+    // Keep reservation at least through flow expiry + 60s clock-skew buffer
+    const retentionBufferMs = 60_000; // 60s clock-skew margin past state expiry
+    map.set(normalized, Math.max(expiresAtMs, now) + retentionBufferMs);
+    return true;
+}
 
 /**
  * Main orchestrator for OAuth 2.1 flows in MCP connections.
@@ -231,14 +283,48 @@ export class OAuthManager {
         oauthConfig: MCPServerOAuthConfig,
         publicUrl: string,
         contextUser: UserInfo,
-        options?: { frontendReturnUrl?: string; frontendCallbackUrl?: string }
+        options?: {
+            frontendReturnUrl?: string;
+            frontendCallbackUrl?: string;
+            allowedOrigins?: readonly string[];
+            allowAnyLoopbackOrigin?: boolean;
+        }
     ): Promise<InitiateAuthorizationResult> {
         try {
+            assertValidUuid(connectionId, 'connectionId');
+            assertValidUuid(serverId, 'serverId');
+
             if (!oauthConfig.OAuthIssuerURL) {
                 return {
                     success: false,
                     errorMessage: 'OAuth issuer URL not configured'
                 };
+            }
+
+            if (options?.frontendCallbackUrl !== undefined) {
+                if (
+                    !IsAllowedMCPOAuthRedirectUrl(options.frontendCallbackUrl, options.allowedOrigins, {
+                        AllowAnyLoopbackOrigin: options.allowAnyLoopbackOrigin,
+                    })
+                ) {
+                    return {
+                        success: false,
+                        errorMessage: 'FrontendCallbackUrl is not an allowed redirect target'
+                    };
+                }
+            }
+
+            if (options?.frontendReturnUrl !== undefined) {
+                if (
+                    !IsAllowedMCPOAuthRedirectUrl(options.frontendReturnUrl, options.allowedOrigins, {
+                        AllowAnyLoopbackOrigin: options.allowAnyLoopbackOrigin,
+                    })
+                ) {
+                    return {
+                        success: false,
+                        errorMessage: 'frontendReturnUrl is not an allowed redirect target'
+                    };
+                }
             }
 
             // Discover authorization server metadata
@@ -248,9 +334,26 @@ export class OAuthManager {
                 { cacheTTLMinutes: oauthConfig.OAuthMetadataCacheTTLMinutes }
             );
 
+            const authEndpointError = ValidateMCPOAuthEndpointUrl(
+                metadata.authorization_endpoint,
+                'authorization_endpoint'
+            );
+            if (authEndpointError) {
+                return {
+                    success: false,
+                    errorMessage: `Unsafe authorization endpoint: ${authEndpointError}`
+                };
+            }
+
             // Get or register client
             // Use frontend callback URL if provided, otherwise use server callback URL
             const redirectUri = options?.frontendCallbackUrl || this.buildRedirectUri(publicUrl);
+            if (!IsAllowedMCPOAuthRedirectUrl(redirectUri)) {
+                return {
+                    success: false,
+                    errorMessage: 'redirect_uri must be a valid HTTP(S) URL'
+                };
+            }
             const clientReg = await this.registration.getOrRegisterClient(
                 connectionId,
                 serverId,
@@ -344,7 +447,12 @@ export class OAuthManager {
         oauthConfig: MCPServerOAuthConfig,
         publicUrl: string,
         contextUser: UserInfo,
-        options?: { frontendReturnUrl?: string; frontendCallbackUrl?: string }
+        options?: {
+            frontendReturnUrl?: string;
+            frontendCallbackUrl?: string;
+            allowedOrigins?: readonly string[];
+            allowAnyLoopbackOrigin?: boolean;
+        }
     ): Promise<InitiateAuthorizationResult> {
         return this.InitiateAuthorizationFlow(connectionId, serverId, oauthConfig, publicUrl, contextUser, options);
     }
@@ -364,10 +472,29 @@ export class OAuthManager {
         code: string,
         contextUser: UserInfo
     ): Promise<CompleteAuthorizationResult> {
+        let claimedStateId: string | null = null;
+        let claimedConnectionId: string | null = null;
         try {
+            if (!stateParameter || typeof stateParameter !== 'string' || stateParameter.length > MAX_STATE_PARAMETER_LENGTH) {
+                return {
+                    success: false,
+                    errorMessage: 'Authorization state not found or expired',
+                    errorCode: 'state_mismatch',
+                    isRetryable: true
+                };
+            }
+            if (!contextUser?.ID) {
+                return {
+                    success: false,
+                    errorMessage: 'Authentication required to complete authorization flow',
+                    errorCode: 'unauthorized',
+                    isRetryable: false
+                };
+            }
+
             // Load authorization state
             const state = await this.loadAuthorizationState(stateParameter, contextUser);
-            if (!state) {
+            if (!state || !state.id) {
                 return {
                     success: false,
                     errorMessage: 'Authorization state not found or expired',
@@ -376,9 +503,29 @@ export class OAuthManager {
                 };
             }
 
+            // Enforce owner binding so one user cannot complete another user's pending state
+            if (!UUIDsEqual(state.userId, contextUser.ID)) {
+                return {
+                    success: false,
+                    errorMessage: 'Authorization state does not belong to the current user',
+                    errorCode: 'state_mismatch',
+                    isRetryable: false
+                };
+            }
+
+            // Single-use enforcement: reject any state that is no longer Pending
+            if (state.status !== 'Pending') {
+                return {
+                    success: false,
+                    errorMessage: 'Authorization state has already been consumed or is no longer valid. Please try again.',
+                    errorCode: 'state_already_used',
+                    isRetryable: true
+                };
+            }
+
             // Check state hasn't expired
             if (new Date() >= state.expiresAt) {
-                await this.updateAuthorizationState(state.id!, 'Expired', contextUser);
+                await this.updateAuthorizationState(state.id, 'Expired', contextUser, undefined, undefined, undefined, true);
                 return {
                     success: false,
                     errorMessage: 'Authorization flow has expired. Please try again.',
@@ -387,9 +534,55 @@ export class OAuthManager {
                 };
             }
 
+            // Atomic in-process reservation prevents concurrent callbacks with the same state from racing (TOCTOU)
+            if (!tryClaimStateInMemory(state.id, state.expiresAt.getTime())) {
+                return {
+                    success: false,
+                    errorMessage: 'Authorization state is already being processed or has been consumed.',
+                    errorCode: 'state_already_used',
+                    isRetryable: true
+                };
+            }
+
+            // Unseal and verify PKCE CodeVerifier against stored CodeChallenge BEFORE mutating the DB row
+            const verifiedCodeVerifier = UnsealPKCECodeVerifier(
+                state.pkce.codeVerifier,
+                state.pkce.codeChallenge,
+                {
+                    UserId: state.userId,
+                    ConnectionId: state.connectionId,
+                    StateParameter: state.stateParameter,
+                }
+            );
+            if (!verifiedCodeVerifier) {
+                await this.updateAuthorizationState(state.id, 'Failed', contextUser, 'pkce_verification_failed', 'PKCE verification failed', undefined, true);
+                return {
+                    success: false,
+                    errorMessage: OAuthErrorMessages.getUserMessage('pkce_verification_failed'),
+                    errorCode: 'pkce_verification_failed',
+                    isRetryable: true
+                };
+            }
+
+            // Atomically consume Pending state in DB BEFORE exchanging the code so cross-replica replays fail closed.
+            // Uses 'Failed' + ErrorCode='in_progress' to satisfy the DB CHECK constraint (Completed|Expired|Failed|Pending)
+            // and overwrites CodeVerifier with the consumed sentinel immediately.
+            const claimedInDb = await this.claimPendingAuthorizationState(state.id, contextUser);
+            if (!claimedInDb) {
+                return {
+                    success: false,
+                    errorMessage: 'Authorization state has already been consumed or expired. Please try again.',
+                    errorCode: 'state_already_used',
+                    isRetryable: true
+                };
+            }
+            claimedStateId = state.id;
+            claimedConnectionId = state.connectionId;
+
             // Load server config to get OAuth settings
             const serverConfig = await this.loadServerConfig(state.connectionId, contextUser);
             if (!serverConfig || !serverConfig.OAuthIssuerURL) {
+                await this.updateAuthorizationState(state.id, 'Failed', contextUser, 'invalid_client', 'OAuth configuration not found', undefined, true);
                 return {
                     success: false,
                     errorMessage: 'OAuth configuration not found',
@@ -414,10 +607,10 @@ export class OAuthManager {
                 contextUser
             );
 
-            // Exchange code for tokens
+            // Exchange code for tokens using the verified PKCE verifier
             const tokenResponse = await this.exchangeCodeForTokens(
                 code,
-                state.pkce.codeVerifier,
+                verifiedCodeVerifier,
                 state.redirectUri,
                 clientReg.clientId,
                 clientReg.clientSecret,
@@ -436,11 +629,11 @@ export class OAuthManager {
                 refreshCount: 0
             };
 
-            // Store tokens
+            // Store tokens (owner-bound to contextUser)
             await this.tokenManager.storeTokens(state.connectionId, tokens, contextUser);
 
-            // Update authorization state
-            await this.updateAuthorizationState(state.id!, 'Completed', contextUser);
+            // Finalize authorization state as Completed (clearing transient in_progress error fields)
+            await this.updateAuthorizationState(state.id, 'Completed', contextUser, '', '', undefined, true);
 
             LogStatus(`[OAuth] Completed authorization flow for connection ${state.connectionId}`);
 
@@ -463,15 +656,28 @@ export class OAuthManager {
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : String(error);
             const mapped = OAuthErrorMessages.mapError(errorMessage);
+            const safeErrorCode = this.extractSafeErrorCode(errorMessage);
 
-            LogError(`[OAuth] Failed to complete authorization: ${errorMessage}`);
+            LogError(`[OAuth] Failed to complete authorization: ${safeErrorCode}`);
 
-            // Audit log: Authorization failed (part of T048)
+            if (claimedStateId) {
+                await this.updateAuthorizationState(
+                    claimedStateId,
+                    'Failed',
+                    contextUser,
+                    safeErrorCode,
+                    mapped.userMessage,
+                    undefined,
+                    true
+                );
+            }
+
+            // Audit log: Authorization failed (part of T048) — never log raw stateParameter as connectionId
             try {
                 const auditLogger = GetOAuthAuditLogger();
                 await auditLogger.logAuthorizationFailed({
-                    connectionId: stateParameter, // Use state param as connection ID may not be available
-                    errorCode: errorMessage,
+                    connectionId: claimedConnectionId ?? 'unknown',
+                    errorCode: safeErrorCode,
                     errorDescription: mapped.userMessage,
                     isRetryable: mapped.isRetryable
                 }, contextUser);
@@ -482,7 +688,7 @@ export class OAuthManager {
             return {
                 success: false,
                 errorMessage: mapped.userMessage,
-                errorCode: errorMessage,
+                errorCode: safeErrorCode,
                 isRetryable: mapped.isRetryable
             };
         }
@@ -513,13 +719,15 @@ export class OAuthManager {
     ): Promise<void> {
         try {
             const state = await this.loadAuthorizationState(stateParameter, contextUser);
-            if (state?.id) {
+            if (state?.id && state.status === 'Pending' && UUIDsEqual(state.userId, contextUser.ID)) {
                 await this.updateAuthorizationState(
                     state.id,
                     'Failed',
                     contextUser,
-                    errorCode,
-                    errorDescription
+                    this.extractSafeErrorCode(errorCode),
+                    OAuthErrorMessages.getUserMessage(errorCode),
+                    undefined,
+                    true
                 );
             }
         } catch (error) {
@@ -777,30 +985,86 @@ export class OAuthManager {
             headers['Authorization'] = `Basic ${credentials}`;
         }
 
-        const response = await fetch(tokenEndpoint, {
+        const response = await SafeOAuthHttpFetch(tokenEndpoint, {
             method: 'POST',
             headers,
             body: body.toString()
         });
 
         if (!response.ok) {
-            const errorBody = await response.text();
-            let errorCode = `HTTP ${response.status}`;
-            try {
-                const errorJson = JSON.parse(errorBody);
-                if (errorJson.error) {
-                    errorCode = errorJson.error;
-                    if (errorJson.error_description) {
-                        errorCode += `: ${errorJson.error_description}`;
-                    }
-                }
-            } catch {
-                errorCode += `: ${errorBody}`;
-            }
-            throw new Error(errorCode);
+            // SECURITY: never echo raw upstream error bodies (which may reflect client_secret,
+            // code_verifier, or internal upstream stack traces). Surface only RFC 6749 §5.2 error code.
+            const failureDetail = DescribeTokenEndpointFailure(await response.text());
+            throw new Error(`HTTP ${response.status}${failureDetail}`);
         }
 
         return await response.json() as OAuthTokenResponse;
+    }
+
+    /** Extracts a safe, bounded error code without leaking raw upstream response text. */
+    private extractSafeErrorCode(rawError: string): string {
+        const lower = rawError.toLowerCase();
+        const knownCodes = [
+            'invalid_grant',
+            'invalid_client',
+            'invalid_request',
+            'unauthorized_client',
+            'unsupported_grant_type',
+            'invalid_scope',
+            'access_denied',
+            'server_error',
+            'temporarily_unavailable',
+            'pkce_verification_failed',
+            'state_mismatch',
+            'state_already_used',
+            'authorization_timeout',
+        ];
+        for (const code of knownCodes) {
+            if (lower.includes(code)) {
+                return code;
+            }
+        }
+        const httpMatch = rawError.match(/HTTP\s+(\d{3})/);
+        if (httpMatch) {
+            return `http_${httpMatch[1]}`;
+        }
+        if (lower.includes('blocked unsafe oauth') || lower.includes('private or loopback') || lower.includes('redirects are blocked')) {
+            return 'unsafe_endpoint';
+        }
+        return 'authorization_failed';
+    }
+
+    /**
+     * Atomically verifies the persisted authorization state is still `Pending` and transitions it out
+     * of `Pending` (wiping `CodeVerifier`) before the upstream token exchange runs.
+     */
+    private async claimPendingAuthorizationState(
+        stateId: string,
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<boolean> {
+        try {
+            const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
+            const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_AUTHORIZATION_STATES, contextUser);
+            const compositeKey = CompositeKey.FromID(stateId); // first-pk-ok: ENTITY_OAUTH_AUTHORIZATION_STATES is the ID-keyed MJ core entity MJ: O Auth Authorization States
+            const loaded = await entity.InnerLoad(compositeKey);
+            if (!loaded) {
+                return false;
+            }
+            const currentStatus = entity.Get('Status');
+            const currentOwner = entity.Get('UserID');
+            if (currentStatus !== 'Pending' || !UUIDsEqual(String(currentOwner ?? ''), contextUser.ID)) {
+                return false;
+            }
+            entity.Set('Status', 'Failed');
+            entity.Set('ErrorCode', 'in_progress');
+            entity.Set('ErrorDescription', 'Authorization exchange in progress');
+            entity.Set('CodeVerifier', CONSUMED_PKCE_VERIFIER_SENTINEL);
+            return await entity.Save();
+        } catch (error) {
+            LogError(`[OAuth] Failed to claim pending authorization state: ${error}`);
+            return false;
+        }
     }
 
     /**
@@ -823,11 +1087,17 @@ export class OAuthManager {
             const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
             const entity = await md.GetEntityObject<BaseEntity>(ENTITY_OAUTH_AUTHORIZATION_STATES, contextUser);
 
+            const sealedCodeVerifier = SealPKCECodeVerifier(state.pkce.codeVerifier, {
+                UserId: state.userId,
+                ConnectionId: state.connectionId,
+                StateParameter: state.stateParameter,
+            });
+
             entity.NewRecord();
             entity.Set('MCPServerConnectionID', state.connectionId);
             entity.Set('UserID', state.userId);
             entity.Set('StateParameter', state.stateParameter);
-            entity.Set('CodeVerifier', state.pkce.codeVerifier);
+            entity.Set('CodeVerifier', sealedCodeVerifier);
             entity.Set('CodeChallenge', state.pkce.codeChallenge);
             entity.Set('RedirectURI', state.redirectUri);
             entity.Set('RequestedScopes', state.requestedScopes ?? null);
@@ -837,7 +1107,10 @@ export class OAuthManager {
             entity.Set('ExpiresAt', state.expiresAt);
             entity.Set('FrontendReturnURL', state.frontendReturnUrl ?? null);
 
-            await entity.Save();
+            const saved = await entity.Save();
+            if (!saved) {
+                throw new Error(`Failed to persist OAuth authorization state: ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            }
             state.id = entity.Get('ID');
         } catch (error) {
             LogError(`[OAuth] Failed to save authorization state: ${error}`);
@@ -873,7 +1146,7 @@ export class OAuthManager {
                 FrontendReturnURL: string | null;
             }>({
                 EntityName: ENTITY_OAUTH_AUTHORIZATION_STATES,
-                ExtraFilter: `StateParameter='${stateParameter.replace(/'/g, "''")}'`,
+                ExtraFilter: `StateParameter='${EscapeSQLString(stateParameter)}'`,
                 ResultType: 'simple'
             }, contextUser);
 
@@ -918,7 +1191,8 @@ export class OAuthManager {
         contextUser: UserInfo,
         errorCode?: string,
         errorDescription?: string,
-        provider?: IMetadataProvider
+        provider?: IMetadataProvider,
+        wipeCodeVerifier = false
     ): Promise<void> {
         try {
             const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
@@ -931,11 +1205,14 @@ export class OAuthManager {
                 if (status === 'Completed' || status === 'Failed' || status === 'Expired') {
                     entity.Set('CompletedAt', new Date());
                 }
-                if (errorCode) {
-                    entity.Set('ErrorCode', errorCode);
+                if (wipeCodeVerifier) {
+                    entity.Set('CodeVerifier', CONSUMED_PKCE_VERIFIER_SENTINEL);
                 }
-                if (errorDescription) {
-                    entity.Set('ErrorDescription', errorDescription);
+                if (errorCode !== undefined) {
+                    entity.Set('ErrorCode', errorCode || null);
+                }
+                if (errorDescription !== undefined) {
+                    entity.Set('ErrorDescription', errorDescription || null);
                 }
                 await entity.Save();
             }
@@ -958,12 +1235,13 @@ export class OAuthManager {
         OAuthClientSecretEncrypted?: string;
     } | null> {
         try {
+            const safeConnectionId = assertValidUuid(connectionId, 'connectionId');
             const rv = new RunView();
 
             // First get connection to get server ID
             const connResult = await rv.RunView<{ MCPServerID: string }>({
                 EntityName: 'MJ: MCP Server Connections',
-                ExtraFilter: `ID='${connectionId}'`,
+                ExtraFilter: `ID='${safeConnectionId}'`,
                 Fields: ['MCPServerID'],
                 ResultType: 'simple'
             }, contextUser);
@@ -973,6 +1251,7 @@ export class OAuthManager {
             }
 
             const serverId = connResult.Results[0].MCPServerID;
+            const safeServerId = assertValidUuid(serverId, 'serverId');
 
             // Then get server OAuth config
             const serverResult = await rv.RunView<{
@@ -982,7 +1261,7 @@ export class OAuthManager {
                 OAuthClientSecretEncrypted: string | null;
             }>({
                 EntityName: 'MJ: MCP Servers',
-                ExtraFilter: `ID='${serverId}'`,
+                ExtraFilter: `ID='${safeServerId}'`,
                 Fields: ['OAuthIssuerURL', 'OAuthScopes', 'OAuthClientID', 'OAuthClientSecretEncrypted'],
                 ResultType: 'simple'
             }, contextUser);

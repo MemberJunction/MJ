@@ -4,8 +4,9 @@ import {
     MJAIAgentRunMediaEntity,
     RecordRestrictedEntitlementDenial,
 } from '@memberjunction/core-entities';
-import { IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass } from '@memberjunction/global';
 import { IsServerSystemUser, ResolveMetadataProvider } from './ArtifactSecurityHookHelpers';
+import { HasFileIdFieldChanged, VerifyCallerCanReadFile } from './fileAccessGuard';
 
 /**
  * Server-side entity subclass for `MJ: AI Agent Run Medias`.
@@ -27,7 +28,19 @@ export class MJAIAgentRunMediaEntityServer extends MJAIAgentRunMediaEntity {
 
         if (provider?.ProviderType === 'Database' && !IsServerSystemUser(actor)) {
             const rawFileId = typeof this.FileID === 'string' ? this.FileID.trim() : '';
-            if (rawFileId.length > 0 && this.hasFileIdChanged(isNewSave, rawFileId)) {
+            if (rawFileId.length > 0 && HasFileIdFieldChanged(this, 'FileID', isNewSave, rawFileId)) {
+                const fileReadCheck = await VerifyCallerCanReadFile(provider, rawFileId, actor);
+                if (!fileReadCheck.Allowed) {
+                    return RecordRestrictedEntitlementDenial(
+                        this,
+                        'MJAIAgentRunMediaEntityServer',
+                        actor,
+                        fileReadCheck.Reason ??
+                            'Permission denied: caller does not have read access to the referenced FileID.',
+                        action,
+                    );
+                }
+
                 const reuseGuard = await CheckRestrictedFileIdReuseForEntityRecordLink(provider, {
                     FileID: rawFileId,
                     TargetEntityName: 'MJ: AI Agent Run Medias',
@@ -48,22 +61,6 @@ export class MJAIAgentRunMediaEntityServer extends MJAIAgentRunMediaEntity {
         }
 
         return super.Save(options);
-    }
-
-    private hasFileIdChanged(isNewSave: boolean, rawFileId: string): boolean {
-        if (isNewSave) {
-            return true;
-        }
-        const fileIdField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('FileID') : null;
-        if (!fileIdField || fileIdField.OldValue === undefined) {
-            return true;
-        }
-        const oldVal = fileIdField.OldValue;
-        const oldStr = typeof oldVal === 'string' && oldVal.trim().length > 0 ? oldVal.trim() : null;
-        if (oldStr === null) {
-            return true;
-        }
-        return !(IsValidUUID(oldStr) && IsValidUUID(rawFileId) && UUIDsEqual(oldStr, rawFileId));
     }
 }
 

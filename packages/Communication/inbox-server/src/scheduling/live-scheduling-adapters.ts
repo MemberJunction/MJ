@@ -2,19 +2,24 @@ import {
   LogError,
   Metadata,
   RunView,
+  UserInfo,
   WellKnownUserSource,
   type IMetadataProvider,
-  type UserInfo,
 } from '@memberjunction/core';
+import {
+  BuildDelegatedProviderCredentials,
+  DefaultUserDelegatedOAuthTokenResolver,
+} from '@memberjunction/core-actions';
 import { CommunicationEngine } from '@memberjunction/communication-engine';
 import {
   Message,
   type BaseCommunicationProvider,
   type CalendarEventAttendeeInput,
+  type ProviderCredentialsBase,
 } from '@memberjunction/communication-types';
 import type { MJCalendarAvailabilityAccountEntity } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, UUIDSet } from '@memberjunction/global';
+import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
   BookingTransactionService,
   type CalendarDispatchEventRequest,
@@ -138,11 +143,153 @@ function resolveEmailProviderAndMessageType(): { ProviderName: string; MessageTy
   return null;
 }
 
+async function resolveOwnerUserForCalendarAccount(
+  mdProvider: IMetadataProvider,
+  ownerUserId: string | null | undefined,
+  contextUser?: UserInfo,
+  sysUser?: UserInfo,
+): Promise<UserInfo | null> {
+  const cleanOwnerId = ownerUserId?.trim() ?? '';
+  if (!cleanOwnerId) {
+    return null;
+  }
+  if (contextUser && UUIDsEqual(contextUser.ID, cleanOwnerId)) {
+    return contextUser.IsActive === false ? null : contextUser;
+  }
+  const cached = UserCache.Instance.UserByID(cleanOwnerId);
+  if (cached) {
+    return cached.IsActive === false ? null : cached;
+  }
+  try {
+    const queryUser = sysUser ?? contextUser;
+    if (!queryUser) {
+      return null;
+    }
+    const rv = RunView.FromMetadataProvider(mdProvider);
+    const res = await rv.RunView<{ ID: string; Name: string; Email: string; Type: string; IsActive?: boolean }>(
+      {
+        EntityName: 'MJ: Users',
+        Fields: ['ID', 'Name', 'Email', 'Type', 'IsActive'],
+        ExtraFilter: `ID = '${EscapeSQLString(cleanOwnerId)}'`,
+        MaxRows: 1,
+        ResultType: 'simple',
+      },
+      queryUser,
+    );
+    const row = res.Success ? res.Results?.[0] : undefined;
+    if (!row || row.IsActive === false) {
+      return null;
+    }
+    return new UserInfo(null, {
+      ID: row.ID,
+      Name: row.Name,
+      Email: row.Email,
+      Type: row.Type,
+      IsActive: true,
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves per-user delegated OAuth credentials pinned strictly to `account.UserConnectedAccountID`
+ * and `account.OwnerUserID` with `disableEnvironmentFallback: true` (F-04).
+ * Refuses personal/cloud calendar calls that lack a verified delegated OAuth token so ambient
+ * org-wide application credentials are NEVER used to probe or mutate another user's calendar.
+ */
+async function resolveDelegatedCalendarDispatchCredentials(params: {
+  Account: MJCalendarAvailabilityAccountEntity;
+  ResolvedProviderName: string;
+  AllowWrite: boolean;
+  MDProvider: IMetadataProvider;
+  ContextUser?: UserInfo;
+  SystemUser?: UserInfo;
+}): Promise<
+  | { Success: true; Credentials: ProviderCredentialsBase; Mailbox: string }
+  | { Success: false; ErrorMessage: string }
+> {
+  const { Account, ResolvedProviderName, AllowWrite, MDProvider, ContextUser, SystemUser } = params;
+  if (Account.ProviderKey === 'LocalJson') {
+    const mailbox = Account.AccountIdentifier?.trim() ?? '';
+    if (!mailbox) {
+      return { Success: false, ErrorMessage: 'LocalJson calendar account is missing AccountIdentifier.' };
+    }
+    return {
+      Success: true,
+      Credentials: { disableEnvironmentFallback: false },
+      Mailbox: mailbox,
+    };
+  }
+
+  const connectedAccountId = Account.UserConnectedAccountID?.trim() ?? '';
+  if (!connectedAccountId) {
+    return {
+      Success: false,
+      ErrorMessage: `Calendar availability account '${Account.ID}' lacks a linked UserConnectedAccountID; refusing ambient org credential fallback.`,
+    };
+  }
+
+  const ownerUser = await resolveOwnerUserForCalendarAccount(MDProvider, Account.OwnerUserID, ContextUser, SystemUser);
+  if (!ownerUser) {
+    return {
+      Success: false,
+      ErrorMessage: `Owner user for calendar availability account '${Account.ID}' could not be resolved or is inactive.`,
+    };
+  }
+
+  const commProviderName =
+    Account.ProviderKey === 'MSGraph'
+      ? 'Microsoft Graph'
+      : Account.ProviderKey === 'Google'
+        ? 'Gmail'
+        : ResolvedProviderName;
+  const tokenResolver = new DefaultUserDelegatedOAuthTokenResolver();
+  let token;
+  try {
+    token = await tokenResolver.ResolveTokenForCommunicationProvider(
+      commProviderName,
+      ownerUser,
+      MDProvider,
+      { ConnectedAccountID: connectedAccountId },
+    );
+  } catch (err) {
+    return {
+      Success: false,
+      ErrorMessage: `Delegated OAuth token resolution failed for calendar account '${Account.ID}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (!token || !UUIDsEqual(token.ConnectedAccountID, connectedAccountId)) {
+    return {
+      Success: false,
+      ErrorMessage: `Delegated OAuth token for connected account '${connectedAccountId}' is unavailable or requires re-authentication.`,
+    };
+  }
+  const verifiedMailbox = token.ExternalEmail?.trim() ?? '';
+  if (!verifiedMailbox) {
+    return {
+      Success: false,
+      ErrorMessage: `Connected account '${connectedAccountId}' is missing a verified external email identity.`,
+    };
+  }
+
+  const credentials: ProviderCredentialsBase = {
+    ...BuildDelegatedProviderCredentials(token, { AllowSend: AllowWrite }),
+    disableEnvironmentFallback: true,
+  };
+  return {
+    Success: true,
+    Credentials: credentials,
+    Mailbox: verifiedMailbox,
+  };
+}
+
 /**
  * Production calendar dispatch adapter backed by MemberJunction's {@link CommunicationEngine}
  * calendar provider operations (`GetEvents`, `CreateEvent`, `UpdateEvent`, `CancelEvent`).
  *
- * Lazily configures {@link CommunicationEngine.Instance} when not yet loaded, honors Graph
+ * Lazily configures {@link CommunicationEngine.Instance} when not yet loaded, enforces per-user
+ * delegated OAuth credentials with `disableEnvironmentFallback: true` (F-04), honors Graph
  * `showAs` / Google `transparency` / `BlockTentative` / `BlockWorkingElsewhere`, fails closed
  * in production when no live provider is configured, and NEVER fabricates unprovisioned conference URLs.
  */
@@ -218,13 +365,27 @@ export class CommunicationEngineCalendarDispatchAdapter implements ICalendarDisp
       if (!supported.includes('GetEvents')) {
         continue;
       }
-      const evRes = await commProvider.GetEvents({
-        Identifier: acct.AccountIdentifier,
-        NumEvents: LIVE_FREEBUSY_MAX_EVENTS,
-        StartDateTime: params.StartAt,
-        EndDateTime: params.EndAt,
-        IncludeCancelled: false,
+      const delegated = await resolveDelegatedCalendarDispatchCredentials({
+        Account: acct,
+        ResolvedProviderName: resolved.ProviderName,
+        AllowWrite: false,
+        MDProvider: mdProvider,
+        SystemUser: sysUser,
       });
+      if ('ErrorMessage' in delegated) {
+        return { Free: false, Reason: delegated.ErrorMessage };
+      }
+      const evRes = await commProvider.GetEvents(
+        {
+          Identifier: delegated.Mailbox,
+          CalendarID: acct.CalendarID === 'primary' ? undefined : acct.CalendarID || undefined,
+          NumEvents: LIVE_FREEBUSY_MAX_EVENTS,
+          StartDateTime: params.StartAt,
+          EndDateTime: params.EndAt,
+          IncludeCancelled: false,
+        },
+        delegated.Credentials,
+      );
       if (!evRes.Success) {
         return { Free: false, Reason: evRes.ErrorMessage ?? 'Live calendar free/busy verification failed.' };
       }
@@ -310,27 +471,42 @@ export class CommunicationEngineCalendarDispatchAdapter implements ICalendarDisp
     };
 
     try {
-      if (canDispatchExternal && commProvider && req.Account?.AccountIdentifier) {
+      if (canDispatchExternal && commProvider && req.Account && commProviderName) {
+        const sysUser = (await WellKnownUserSource.Instance.GetSystemUser(mdProvider)) ?? undefined;
+        const delegated = await resolveDelegatedCalendarDispatchCredentials({
+          Account: req.Account,
+          ResolvedProviderName: commProviderName,
+          AllowWrite: true,
+          MDProvider: mdProvider,
+          ContextUser: req.ContextUser,
+          SystemUser: sysUser,
+        });
+        if ('ErrorMessage' in delegated) {
+          throw new Error(delegated.ErrorMessage);
+        }
         const locationText = isMJMeet
           ? (mjMeetJoinUrl ?? req.LocationDetails ?? undefined)
           : (req.LocationDetails ?? undefined);
-        const created = await commProvider.CreateEvent({
-          Target: {
-            Identifier: req.Account.AccountIdentifier,
-            CalendarID: req.Account.CalendarID || undefined,
+        const created = await commProvider.CreateEvent(
+          {
+            Target: {
+              Identifier: delegated.Mailbox,
+              CalendarID: req.Account.CalendarID || undefined,
+            },
+            Event: {
+              Subject: req.Title,
+              Body: isMJMeet && mjMeetJoinUrl ? `Join MJ Meet: ${mjMeetJoinUrl}` : undefined,
+              Start: req.StartAt,
+              End: req.EndAt,
+              TimeZone: req.TimeZone,
+              IsAllDay: false,
+              Location: locationText,
+              Attendees: [], // Host-only event: ZERO external attendees until DB commit!
+              IsOnlineMeeting: needsExternalConference,
+            },
           },
-          Event: {
-            Subject: req.Title,
-            Body: isMJMeet && mjMeetJoinUrl ? `Join MJ Meet: ${mjMeetJoinUrl}` : undefined,
-            Start: req.StartAt,
-            End: req.EndAt,
-            TimeZone: req.TimeZone,
-            IsAllDay: false,
-            Location: locationText,
-            Attendees: [], // Host-only event: ZERO external attendees until DB commit!
-            IsOnlineMeeting: needsExternalConference,
-          },
-        });
+          delegated.Credentials,
+        );
         if (!created.Success || !created.Event) {
           throw new Error(created.ErrorMessage ?? 'Calendar provider failed creating host-only event.');
         }
@@ -391,20 +567,35 @@ export class CommunicationEngineCalendarDispatchAdapter implements ICalendarDisp
       params.CommunicationProviderName,
     );
     const commProvider = resolved?.Provider ?? null;
-    if (commProvider && params.Account?.AccountIdentifier && commProvider.getSupportedOperations().includes('UpdateEvent')) {
+    if (commProvider && resolved && params.Account && commProvider.getSupportedOperations().includes('UpdateEvent')) {
+      const sysUser = (await WellKnownUserSource.Instance.GetSystemUser(mdProvider)) ?? undefined;
+      const delegated = await resolveDelegatedCalendarDispatchCredentials({
+        Account: params.Account,
+        ResolvedProviderName: resolved.ProviderName,
+        AllowWrite: true,
+        MDProvider: mdProvider,
+        ContextUser: params.ContextUser,
+        SystemUser: sysUser,
+      });
+      if ('ErrorMessage' in delegated) {
+        throw new Error(delegated.ErrorMessage);
+      }
       const mapped: CalendarEventAttendeeInput[] = params.Attendees.map((a) => ({
         Email: a.Email,
         Name: a.Name,
         Type: 'Required',
       }));
-      const res = await commProvider.UpdateEvent({
-        Target: {
-          Identifier: params.Account.AccountIdentifier,
-          CalendarID: params.Account.CalendarID || undefined,
+      const res = await commProvider.UpdateEvent(
+        {
+          Target: {
+            Identifier: delegated.Mailbox,
+            CalendarID: params.Account.CalendarID || undefined,
+          },
+          ExternalEventID: params.ExternalEventID,
+          Changes: { Attendees: mapped },
         },
-        ExternalEventID: params.ExternalEventID,
-        Changes: { Attendees: mapped },
-      });
+        delegated.Credentials,
+      );
       if (!res.Success) {
         throw new Error(res.ErrorMessage ?? 'Failed patching attendees on calendar event.');
       }
@@ -439,37 +630,60 @@ export class CommunicationEngineCalendarDispatchAdapter implements ICalendarDisp
       params.CommunicationProviderName,
     );
     const commProvider = resolved?.Provider ?? null;
-    if (commProvider && params.Account?.AccountIdentifier) {
-      const target = {
-        Identifier: params.Account.AccountIdentifier,
-        CalendarID: params.Account.CalendarID || undefined,
-      };
-      if (params.Operation === 'Cancel' && commProvider.getSupportedOperations().includes('CancelEvent')) {
-        const res = await commProvider.CancelEvent({
-          Target: target,
-          ExternalEventID: params.ExternalEventID,
-          Comment: params.Reason,
+    if (commProvider && resolved && params.Account) {
+      const supported = commProvider.getSupportedOperations();
+      const willCancel = params.Operation === 'Cancel' && supported.includes('CancelEvent');
+      const willReschedule = params.Operation === 'Reschedule' && supported.includes('UpdateEvent');
+      if (willCancel || willReschedule) {
+        const sysUser = (await WellKnownUserSource.Instance.GetSystemUser(mdProvider)) ?? undefined;
+        const delegated = await resolveDelegatedCalendarDispatchCredentials({
+          Account: params.Account,
+          ResolvedProviderName: resolved.ProviderName,
+          AllowWrite: true,
+          MDProvider: mdProvider,
+          ContextUser: params.ContextUser,
+          SystemUser: sysUser,
         });
-        if (!res.Success) {
-          throw new Error(res.ErrorMessage ?? 'Failed cancelling calendar event.');
+        if ('ErrorMessage' in delegated) {
+          throw new Error(delegated.ErrorMessage);
         }
-        return;
-      }
-      if (params.Operation === 'Reschedule' && commProvider.getSupportedOperations().includes('UpdateEvent')) {
-        const res = await commProvider.UpdateEvent({
-          Target: target,
-          ExternalEventID: params.ExternalEventID,
-          Changes: {
-            Start: params.NewStartAt,
-            End: params.NewEndAt,
-            IsAllDay: false,
-            TimeZone: params.TimeZone ?? 'UTC',
-          },
-        });
-        if (!res.Success) {
-          throw new Error(res.ErrorMessage ?? 'Failed rescheduling calendar event.');
+        const target = {
+          Identifier: delegated.Mailbox,
+          CalendarID: params.Account.CalendarID || undefined,
+        };
+        if (willCancel) {
+          const res = await commProvider.CancelEvent(
+            {
+              Target: target,
+              ExternalEventID: params.ExternalEventID,
+              Comment: params.Reason,
+            },
+            delegated.Credentials,
+          );
+          if (!res.Success) {
+            throw new Error(res.ErrorMessage ?? 'Failed cancelling calendar event.');
+          }
+          return;
         }
-        return;
+        if (willReschedule) {
+          const res = await commProvider.UpdateEvent(
+            {
+              Target: target,
+              ExternalEventID: params.ExternalEventID,
+              Changes: {
+                Start: params.NewStartAt,
+                End: params.NewEndAt,
+                IsAllDay: false,
+                TimeZone: params.TimeZone ?? 'UTC',
+              },
+            },
+            delegated.Credentials,
+          );
+          if (!res.Success) {
+            throw new Error(res.ErrorMessage ?? 'Failed rescheduling calendar event.');
+          }
+          return;
+        }
       }
     }
     if (process.env.NODE_ENV === 'production') {

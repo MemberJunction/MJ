@@ -1,5 +1,18 @@
-import { BaseEntity, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
-import { RegisterClass } from '@memberjunction/global';
+import {
+    BaseEntity,
+    BaseEntityResult,
+    EntitySaveOptions,
+    IEntityDataProvider,
+    IMetadataProvider,
+    LogError,
+    RunView,
+    UserInfo,
+    ValidationErrorInfo,
+    ValidationErrorType,
+    ValidationResult,
+    WellKnownUserSource,
+} from '@memberjunction/core';
+import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJAIAgentSessionEntity } from '@memberjunction/core-entities';
 import { FindProtectedSessionConfigChanges, IsTrustedSessionConfigWriteActive } from './sessionConfigGuard';
 import { CheckAnonymousOwnershipKeyChange, IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
@@ -30,10 +43,52 @@ import { CheckAnonymousOwnershipKeyChange, IsSetByTransactionVariable } from './
 /** The close reasons a session owner may record; every other value is stamped by the server. */
 const OWNER_CLOSE_REASONS: ReadonlySet<string> = new Set(['Explicit', 'Error']);
 
+/** Reference fields verified asynchronously on create/update for all non-system callers (`F-03`). */
+const SESSION_REF_TX_VAR_GUARDED_FIELDS = ['ConversationID', 'LastSessionID'] as const;
+
+function isMetadataProvider(
+    provider: IEntityDataProvider | null | undefined
+): provider is IEntityDataProvider & IMetadataProvider {
+    return Boolean(provider && 'ProviderType' in provider);
+}
+
+function isServerSystemUser(user: UserInfo | null | undefined): boolean {
+    if (!user) {
+        return false;
+    }
+    return WellKnownUserSource.Instance.IsSystemUser(user);
+}
+
+function hasUuidReferenceChanged(
+    entity: MJAIAgentSessionEntity,
+    fieldName: 'ConversationID' | 'LastSessionID',
+    currentValue: string
+): boolean {
+    if (!entity.IsSaved) {
+        return true;
+    }
+    const field = typeof entity.GetFieldByName === 'function' ? entity.GetFieldByName(fieldName) : null;
+    if (!field || field.OldValue === undefined) {
+        return Boolean(field?.Dirty);
+    }
+    const oldVal = field.OldValue;
+    const oldStr = typeof oldVal === 'string' && oldVal.trim().length > 0 ? oldVal.trim() : null;
+    if (oldStr === null) {
+        return true;
+    }
+    return !(IsValidUUID(oldStr) && IsValidUUID(currentValue) && UUIDsEqual(oldStr, currentValue));
+}
+
 @RegisterClass(BaseEntity, 'MJ: AI Agent Sessions')
 export class MJAIAgentSessionEntityServer extends MJAIAgentSessionEntity {
+    private _referencesVerifiedInSave = false;
+
     public override get EnforceSyncValidateOnTransactionVariable(): boolean {
         return true;
+    }
+
+    public override get DefaultSkipAsyncValidation(): boolean {
+        return false;
     }
 
     public override Validate(): ValidationResult {
@@ -48,6 +103,237 @@ export class MJAIAgentSessionEntityServer extends MJAIAgentSessionEntity {
             result.Success = false;
         }
         return result;
+    }
+
+    public override async ValidateAsync(): Promise<ValidationResult> {
+        const result = await super.ValidateAsync();
+        if (!result.Success || this._referencesVerifiedInSave) {
+            return result;
+        }
+        const violation = await this.verifySessionReferencesForCaller();
+        if (violation) {
+            result.Errors.push(violation);
+            result.Success = false;
+        }
+        return result;
+    }
+
+    public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        const violation = await this.verifySessionReferencesForCaller();
+        if (violation) {
+            this.recordRefusal(this.IsSaved ? 'update' : 'create', violation.Message);
+            return false;
+        }
+
+        this._referencesVerifiedInSave = true;
+        try {
+            return await super.Save(options);
+        } finally {
+            this._referencesVerifiedInSave = false;
+        }
+    }
+
+    /**
+     * Enforces `F-03`: for all non-system callers on a database provider, verifies that any
+     * `ConversationID` or `LastSessionID` attached on create or changed on update belongs to
+     * and is readable by `ContextCurrentUser`, preventing active cross-user conversation
+     * summarization via `SessionJanitor` / `ReturningVisitorRecap`.
+     */
+    private async verifySessionReferencesForCaller(): Promise<ValidationErrorInfo | null> {
+        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        if (provider?.ProviderType !== 'Database') {
+            return null;
+        }
+        const actor = this.ContextCurrentUser;
+        if (isServerSystemUser(actor)) {
+            return null;
+        }
+        if (IsSetByTransactionVariable(this, SESSION_REF_TX_VAR_GUARDED_FIELDS)) {
+            return new ValidationErrorInfo(
+                'ConversationID',
+                'ConversationID and LastSessionID on MJ: AI Agent Sessions cannot be assigned via transaction variables.',
+                null,
+                ValidationErrorType.Failure
+            );
+        }
+
+        const convId = typeof this.ConversationID === 'string' ? this.ConversationID.trim() : '';
+        if (convId.length > 0 && hasUuidReferenceChanged(this, 'ConversationID', convId)) {
+            const convViolation = await this.verifyConversationOwnership(provider, actor, convId);
+            if (convViolation) {
+                return convViolation;
+            }
+        }
+
+        const lastSessionId = typeof this.LastSessionID === 'string' ? this.LastSessionID.trim() : '';
+        if (lastSessionId.length > 0 && hasUuidReferenceChanged(this, 'LastSessionID', lastSessionId)) {
+            const lastSessionViolation = await this.verifyLastSessionOwnership(provider, actor, lastSessionId);
+            if (lastSessionViolation) {
+                return lastSessionViolation;
+            }
+        }
+
+        return null;
+    }
+
+    private async verifyConversationOwnership(
+        provider: IMetadataProvider,
+        actor: UserInfo | undefined,
+        conversationId: string
+    ): Promise<ValidationErrorInfo | null> {
+        if (!actor?.ID) {
+            return new ValidationErrorInfo(
+                'ConversationID',
+                'Authenticated user context is required to link a session to a conversation.',
+                conversationId,
+                ValidationErrorType.Failure
+            );
+        }
+        if (!IsValidUUID(conversationId)) {
+            return new ValidationErrorInfo(
+                'ConversationID',
+                'ConversationID must be a valid UUID.',
+                conversationId,
+                ValidationErrorType.Failure
+            );
+        }
+        try {
+            const rv = RunView.FromMetadataProvider(provider);
+            const res = await rv.RunView<{ ID?: string; UserID?: string | null }>(
+                {
+                    EntityName: 'MJ: Conversations',
+                    ExtraFilter: `ID='${EscapeSQLString(conversationId)}'`,
+                    Fields: ['ID', 'UserID'],
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple',
+                },
+                actor
+            );
+            if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
+                return new ValidationErrorInfo(
+                    'ConversationID',
+                    'You do not have access to the specified ConversationID.',
+                    conversationId,
+                    ValidationErrorType.Failure
+                );
+            }
+            const row = res.Results[0];
+            if (!row?.ID || !UUIDsEqual(row.ID, conversationId)) {
+                return new ValidationErrorInfo(
+                    'ConversationID',
+                    'You do not have access to the specified ConversationID.',
+                    conversationId,
+                    ValidationErrorType.Failure
+                );
+            }
+            if (row.UserID && !UUIDsEqual(row.UserID, actor.ID)) {
+                return new ValidationErrorInfo(
+                    'ConversationID',
+                    'An AI Agent Session can only be linked to a conversation that you own.',
+                    conversationId,
+                    ValidationErrorType.Failure
+                );
+            }
+            return null;
+        } catch (error) {
+            LogError(
+                `MJAIAgentSessionEntityServer: failed verifying ConversationID ${conversationId} for user ${actor.ID}: ${
+                    error instanceof Error ? error.message : String(error)
+                }`
+            );
+            return new ValidationErrorInfo(
+                'ConversationID',
+                'Unable to verify ownership of the specified ConversationID.',
+                conversationId,
+                ValidationErrorType.Failure
+            );
+        }
+    }
+
+    private async verifyLastSessionOwnership(
+        provider: IMetadataProvider,
+        actor: UserInfo | undefined,
+        lastSessionId: string
+    ): Promise<ValidationErrorInfo | null> {
+        if (!actor?.ID) {
+            return new ValidationErrorInfo(
+                'LastSessionID',
+                'Authenticated user context is required to chain LastSessionID.',
+                lastSessionId,
+                ValidationErrorType.Failure
+            );
+        }
+        if (!IsValidUUID(lastSessionId)) {
+            return new ValidationErrorInfo(
+                'LastSessionID',
+                'LastSessionID must be a valid UUID.',
+                lastSessionId,
+                ValidationErrorType.Failure
+            );
+        }
+        if (this.ID && IsValidUUID(this.ID) && UUIDsEqual(lastSessionId, this.ID)) {
+            return new ValidationErrorInfo(
+                'LastSessionID',
+                'A session cannot reference itself as LastSessionID.',
+                lastSessionId,
+                ValidationErrorType.Failure
+            );
+        }
+        try {
+            const rv = RunView.FromMetadataProvider(provider);
+            const res = await rv.RunView<{ ID?: string; UserID?: string | null }>(
+                {
+                    EntityName: 'MJ: AI Agent Sessions',
+                    ExtraFilter: `ID='${EscapeSQLString(lastSessionId)}'`,
+                    Fields: ['ID', 'UserID'],
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple',
+                },
+                actor
+            );
+            if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
+                return new ValidationErrorInfo(
+                    'LastSessionID',
+                    'You do not have access to the specified LastSessionID.',
+                    lastSessionId,
+                    ValidationErrorType.Failure
+                );
+            }
+            const row = res.Results[0];
+            if (!row?.ID || !UUIDsEqual(row.ID, lastSessionId) || !row.UserID || !UUIDsEqual(row.UserID, actor.ID)) {
+                return new ValidationErrorInfo(
+                    'LastSessionID',
+                    'LastSessionID must reference a session that you own.',
+                    lastSessionId,
+                    ValidationErrorType.Failure
+                );
+            }
+            return null;
+        } catch (error) {
+            LogError(
+                `MJAIAgentSessionEntityServer: failed verifying LastSessionID ${lastSessionId} for user ${actor.ID}: ${
+                    error instanceof Error ? error.message : String(error)
+                }`
+            );
+            return new ValidationErrorInfo(
+                'LastSessionID',
+                'Unable to verify ownership of the specified LastSessionID.',
+                lastSessionId,
+                ValidationErrorType.Failure
+            );
+        }
+    }
+
+    private recordRefusal(type: 'create' | 'update', message: string): void {
+        const result = new BaseEntityResult();
+        result.Success = false;
+        result.Type = type;
+        result.Message = message;
+        result.StartedAt = new Date();
+        result.EndedAt = new Date();
+        this.RegisterResultHistoryEntry(result);
     }
 
     /**

@@ -71,6 +71,7 @@ import { DispatchAgentRequestLifecycleNotificationIfNeeded } from './helpers/Age
 import { ContainsApprovalBindingMarker, ValidateBoundApprovalIntegrity } from './helpers/BoundApprovalRequestHelper';
 import { AgentRunner } from './AgentRunner';
 import { AgentWakeTriggerService } from './AgentWakeTriggerService';
+import { GetActiveInterAgentRequestScope, ValidateInterAgentCommentsEnvelope } from './helpers/InterAgentRequestScope';
 import {
     AuthorizeCanonAuditResponse,
     AuthorizeConstraintDisputeResponse,
@@ -140,6 +141,7 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         this.validateResponderUnchanged(result);
         this.validateWorkflowRequest(result);
         this.validateCanonGovernanceRequest(result);
+        this.validateInterAgentEnvelope(result);
         const storedStatus = this.IsSaved
             ? (this.storedStringField('Status') as MJAIAgentRequestEntity['Status'] | null)
             : null;
@@ -379,6 +381,19 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         }
     }
 
+    /** Prevents client-authored `Comments` envelopes from forging inter-agent requests (F-23 / H3). */
+    private validateInterAgentEnvelope(result: ValidationResult): void {
+        const commentsField = this.GetFieldByName('Comments');
+        ValidateInterAgentCommentsEnvelope({
+            IsSaved: this.IsSaved,
+            Comments: this.Comments,
+            CommentsDirty: commentsField?.Dirty === true,
+            OldComments: commentsField?.OldValue,
+            RequestForUserID: this.RequestForUserID,
+            ContextCurrentUser: this.ContextCurrentUser,
+        }, result);
+    }
+
     /** Whether this save runs inside the task-graph dispatcher's runtime-security scope, bound to its user. */
     private inDispatcherScope(): boolean {
         // No user, no scope: without one, IsOperationActive would match a frame bound to anybody.
@@ -487,6 +502,7 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
 
         const canonPreCheck = new ValidationResult();
         this.validateCanonGovernanceRequest(canonPreCheck);
+        this.validateInterAgentEnvelope(canonPreCheck);
         if (canonPreCheck.Errors.length > 0) {
             this.recordSettlementSaveFailure(canonPreCheck.Errors[0].Message);
             return false;
@@ -711,7 +727,7 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
             AgentWakeTriggerService.Instance.TriggerWakeOnAgentRequestResolution(this, this.ContextCurrentUser, md).catch(error => {
                 LogError(`Failed to schedule resolution wake for request ${this.ID}: ${(error as Error).message}`, undefined, error);
             });
-        } else if (wasNewRecord && this.Status === 'Requested') {
+        } else if (wasNewRecord && this.Status === 'Requested' && GetActiveInterAgentRequestScope() !== null) {
             AgentWakeTriggerService.Instance.TriggerWakeOnIncomingInterAgentRequest(this, this.ContextCurrentUser, md).catch(error => {
                 LogError(`Failed to schedule incoming inter-agent wake for request ${this.ID}: ${(error as Error).message}`, undefined, error);
             });

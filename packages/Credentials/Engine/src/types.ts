@@ -47,6 +47,34 @@ export interface CredentialResolutionOptions {
      * engine's configured policy.
      */
     expirationPolicy?: CredentialExpirationPolicy;
+
+    /**
+     * Optional: Allow resolving a deactivated (`IsActive === false`) credential.
+     * Defaults to `false`. Reserved strictly for admin maintenance / credential rotation tooling.
+     */
+    allowInactive?: boolean;
+
+    /**
+     * Optional: Expected Credential Type name (case-insensitive) or CredentialTypeID UUID.
+     * When set, `GetCredential` verifies the resolved credential matches this type BEFORE
+     * decrypting or parsing `Values`, throwing {@link CredentialTypeMismatchError} on mismatch.
+     */
+    expectedCredentialType?: string;
+
+    /**
+     * Optional: Allowed Credential Type names (case-insensitive) or CredentialTypeID UUIDs.
+     * When set, `GetCredential` verifies the resolved credential matches at least one entry
+     * BEFORE decrypting or parsing `Values`, throwing {@link CredentialTypeMismatchError} on mismatch.
+     */
+    expectedCredentialTypes?: ReadonlyArray<string>;
+
+    /**
+     * Optional: When `true`, requires `contextUser` to be an authenticated, non-anonymous,
+     * non-impersonated caller who is either a System/Owner principal, holds `Read` permission
+     * on `MJ: Credentials`, or owns the requested user-delegated (`3LO`) credential.
+     * Throws {@link CredentialAccessDeniedError} BEFORE decrypting/parsing `Values` on failure.
+     */
+    requireCallerAuthorization?: boolean;
 }
 
 /**

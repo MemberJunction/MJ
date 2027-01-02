@@ -31,9 +31,10 @@ import { CompositeKey, KeyValuePair } from './compositeKey';
 import { EntityCompanion, EntityCompanionDeserializeMode, EntityCompanionPayload } from './entityCompanion';
 import { EmbeddedRecord } from './embeddedRecord';
 import type { EntitySavePlan } from './entitySavePlan';
-import { EntityFieldInfo, ValidationErrorInfo, ValidationErrorType, ValidationResult } from './entityInfo';
-import type { EntitySaveOptions, IEntityDataProvider, IMetadataProvider, IRunViewProvider } from './interfaces';
+import { EntityFieldInfo, EntityPermissionType, ValidationErrorInfo, ValidationErrorType, ValidationResult } from './entityInfo';
+import { ProviderType, type EntitySaveOptions, type IEntityDataProvider, type IMetadataProvider, type IRunViewProvider } from './interfaces';
 import type { UserInfo } from './securityInfo';
+import { IsPostRunViewProtectedEntity } from './dataHooks';
 import { LogError } from './logging';
 import { ReadRelatedRecords } from './relatedRecordReader';
 import { AssertClientInputWritableForUser, OmitFieldsUnreadableByActiveUser } from './entityValueFieldSecurity';
@@ -871,11 +872,68 @@ export class RelatedRecordCollection<T extends BaseEntity = BaseEntity> extends 
             return null; // an unsaved parent owns no persisted related records
         }
 
+        // Security parity with BaseEntity.findUnfilteredInMemoryChildRecords (F-26):
+        // Never adopt system-loaded BaseEngine donor instances across providers or when the
+        // calling user is denied CanRead, subject to RLS / PostRunView / native RLS, or
+        // restricted by field-level security on the child entity.
+        const provider = this.Owner.ProviderToUse as unknown as IMetadataProvider | undefined;
+        const userForPerm = this.Owner.ContextCurrentUser ?? provider?.CurrentUser;
+        const childInfo = provider?.EntityByName?.(this.RelatedEntityName);
+        const isDatabaseProvider = provider?.ProviderType === ProviderType.Database;
+
+        if (isDatabaseProvider && !childInfo) {
+            return null;
+        }
+        if (childInfo) {
+            if (userForPerm && !childInfo.GetUserPermisions(userForPerm).CanRead) {
+                return null;
+            }
+            if (isDatabaseProvider) {
+                if (IsPostRunViewProtectedEntity(childInfo.Name)) {
+                    return null;
+                }
+                if (!userForPerm) {
+                    const hasAnyRlsOrFls =
+                        childInfo.EffectiveReadFieldSecurityApplies ||
+                        (childInfo.Permissions ?? []).some(p => p.Type === 'Deny' || Boolean(p.ReadRLSFilterID));
+                    if (hasAnyRlsOrFls) {
+                        return null;
+                    }
+                } else {
+                    const effectiveRls = childInfo.GetEffectiveRowFilterWhereClause(
+                        userForPerm,
+                        EntityPermissionType.Read,
+                        ''
+                    );
+                    if (effectiveRls.length > 0 || !childInfo.UserExemptFromRowLevelSecurity(userForPerm, EntityPermissionType.Read)) {
+                        return null;
+                    }
+                    if (
+                        childInfo.EffectiveReadFieldSecurityApplies &&
+                        childInfo.GetEffectiveDeniedReadFields(userForPerm).size > 0
+                    ) {
+                        return null;
+                    }
+                }
+            }
+        }
+
         // `unfilteredOnly` matters: a donor whose config carries a Filter holds a SUBSET, which
         // would silently give us an incomplete collection. `simple` donors are excluded because
         // these records must be real BaseEntity instances.
+        const providerConn = provider?.InstanceConnectionString;
         const matches = BaseEngineRegistry.Instance.FindCachedEntity<T>(this.RelatedEntityName, { unfilteredOnly: true });
-        const donor = matches.find(m => (m.config.ResultType ?? 'entity_object') !== 'simple');
+        const donor = matches.find(m => {
+            if ((m.config.ResultType ?? 'entity_object') === 'simple') {
+                return false;
+            }
+            const engineObj = m.engine as { ProviderToUse?: { InstanceConnectionString?: string } } | null;
+            const engineConn = engineObj?.ProviderToUse?.InstanceConnectionString;
+            if (providerConn && engineConn && providerConn !== engineConn) {
+                return false;
+            }
+            return true;
+        });
         if (!donor) {
             if (IsVerboseLoggingEnabled()) {
                 LogStatus(

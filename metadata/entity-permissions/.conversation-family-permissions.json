@@ -385,7 +385,10 @@
       "CanRead": true,
       "CanCreate": true,
       "CanUpdate": true,
-      "CanDelete": false
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Conversation Children",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Writable Conversation Children",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Writable Conversation Children"
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Skills&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
@@ -439,7 +442,8 @@
       "CanRead": true,
       "CanCreate": false,
       "CanUpdate": false,
-      "CanDelete": false
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Support Compliance: Scoped Conversation Children"
     },
     "primaryKey": {
       "ID": "D7B2F410-9E6A-4C83-B512-7A3E8F04C908"

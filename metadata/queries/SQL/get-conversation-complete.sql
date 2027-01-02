@@ -81,6 +81,7 @@ SELECT
             ar.ConversationDetailID
         FROM [__mj].[vwAIAgentRuns] ar
         WHERE ar.ConversationDetailID = cd.ID
+          AND ar.UserID = {{ Context.UserID | sqlString }}
         ORDER BY
             CASE WHEN ar.ParentRunID IS NULL THEN 0 ELSE 1 END ASC,
             ISNULL(ar.ContinuationDepth, 0) ASC,
@@ -141,7 +142,11 @@ INNER JOIN [__mj].[vwConversations] conv ON cd.ConversationID = conv.ID
 LEFT OUTER JOIN [__mj].[vwUsers] u ON cd.UserID = u.ID
 WHERE cd.ConversationID = {{ ConversationID | sqlString }}
   AND (
-      conv.UserID = {{ Context.UserID | sqlString }}
+      (
+          conv.UserID = {{ Context.UserID | sqlString }}
+          AND conv.UserID <> '273910DF-28F1-45C1-A8F8-6E9AD8E5F008'
+          AND (conv.AnchorType IS NULL OR conv.LinkedEntityID IS NULL OR conv.LinkedRecordID IS NULL)
+      )
       OR (
           (conv.AnchorType IS NULL OR conv.LinkedEntityID IS NULL OR conv.LinkedRecordID IS NULL)
           AND (conv.TypeID IS NULL OR conv.TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')

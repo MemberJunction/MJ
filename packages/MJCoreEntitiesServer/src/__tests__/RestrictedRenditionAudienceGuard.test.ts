@@ -2049,6 +2049,10 @@ describe('Restricted-Data Entitlement Guard across Renditions, Collections, and 
             }) =>
                 createMockProvider(async (params) => {
                     const filter = String(params.ExtraFilter ?? '');
+                    if (params.EntityName === 'MJ: Files') {
+                        const match = filter.match(/'([0-9a-f-]{36})'/i);
+                        return match ? okResult([{ ID: match[1] }]) : emptyResult();
+                    }
                     if (params.EntityName === 'MJ: Artifacts') {
                         return okResult([
                             {
@@ -2268,6 +2272,10 @@ describe('Restricted-Data Entitlement Guard across Renditions, Collections, and 
             const provider = createMockProvider(
                 async (params) => {
                     const filter = `${String(params.ExtraFilter ?? '')} ${JSON.stringify(params.Parameters ?? {})}`;
+                    if (params.EntityName === 'MJ: Files') {
+                        const match = filter.match(/'([0-9a-f-]{36})'/i);
+                        return match ? okResult([{ ID: match[1] }]) : emptyResult();
+                    }
                     if (params.EntityName === 'MJ: File Entity Record Links') {
                         if (filter.includes(ARTIFACT_RENDITIONS_ENTITY_ID) && filter.includes(captionsFileId)) {
                             return okResult([
@@ -2489,6 +2497,10 @@ describe('Restricted-Data Entitlement Guard across Renditions, Collections, and 
         }): IMetadataProvider & IRunViewProvider {
             return createMockProvider(async (params) => {
                 const filter = `${String(params.ExtraFilter ?? '')} ${JSON.stringify(params.Parameters ?? {})}`;
+                if (params.EntityName === 'MJ: Files') {
+                    const match = filter.match(/'([0-9a-f-]{36})'/i);
+                    return match ? okResult([{ ID: match[1] }]) : emptyResult();
+                }
                 if (params.EntityName === 'MJ: File Entity Record Links') {
                     if (options.includePersistedSidecarLink && filter.includes(LINK_ROW_ID)) {
                         return okResult([
@@ -2779,6 +2791,10 @@ describe('Restricted-Data Entitlement Guard across Renditions, Collections, and 
             const otherFileId = '88888888-8888-4888-8888-888888888893';
 
             const provider = createMockProvider(async (params) => {
+                if (params.EntityName === 'MJ: Files') {
+                    const match = String(params.ExtraFilter ?? '').match(/'([0-9a-f-]{36})'/i);
+                    return match ? okResult([{ ID: match[1] }]) : emptyResult();
+                }
                 if (params.EntityName === 'MJ: Artifact Renditions' && params.ExtraFilter?.includes(restrictedFileId)) {
                     return okResult([
                         {
@@ -2878,6 +2894,10 @@ describe('Restricted-Data Entitlement Guard across Renditions, Collections, and 
 
             const provider = createMockProvider(async (params) => {
                 const filter = `${String(params.ExtraFilter ?? '')} ${JSON.stringify(params.Parameters ?? {})}`;
+                if (params.EntityName === 'MJ: Files') {
+                    const match = filter.match(/'([0-9a-f-]{36})'/i);
+                    return match ? okResult([{ ID: match[1] }]) : emptyResult();
+                }
                 if (params.EntityName === 'MJ: Artifact Renditions') {
                     if (
                         filter.includes(restrictedFileId) ||

@@ -8,7 +8,7 @@
  *
  * @module @memberjunction/server/services/SendGridAgentInboxBridge
  */
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { LogError, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type {
     MJInboxAccountEntity,
@@ -194,8 +194,46 @@ async function resolveSendGridAgentInboxAccountDescriptor(
     ChannelType?: MJInboxChannelTypeEntity;
     AccountID?: string;
     OwnerUserID?: string | null;
+    AgentID?: string;
+    AgentOwnerUserID?: string | null;
 }> {
     const rv = RunView.FromMetadataProvider(provider);
+    // Security (M2): Route inbound agent mail by resolving MJ: AI Agents via EmailAddress FIRST
+    // so an attacker cannot squat an agent's email address on a client-created InboxAccount row.
+    const agentRes = await rv.RunView<{
+        ID: string;
+        OwnerUserID: string | null;
+        EmailAddress: string | null;
+        Status: string | null;
+    }>(
+        {
+            EntityName: 'MJ: AI Agents',
+            Fields: ['ID', 'OwnerUserID', 'EmailAddress', 'Status'],
+            ExtraFilter: `LOWER(EmailAddress)='${EscapeSQLString(recipientEmail)}'`,
+            MaxRows: 2,
+            ResultType: 'simple',
+        },
+        systemUser,
+    );
+    if (!agentRes.Success) {
+        throw new Error(
+            `Failed to query MJ: AI Agents for '${recipientEmail}': ${agentRes.ErrorMessage || 'RunView failed'}`,
+        );
+    }
+    const matchedAgents = (agentRes.Results ?? []).filter(
+        (a) =>
+            Boolean(a.ID) &&
+            (a.EmailAddress ?? '').trim().toLowerCase() === recipientEmail &&
+            (!a.Status || a.Status === 'Active'),
+    );
+    if (matchedAgents.length === 0) {
+        return { Status: 'not_found' };
+    }
+    if (matchedAgents.length > 1) {
+        return { Status: 'ambiguous' };
+    }
+    const agent = matchedAgents[0];
+
     const chTypeRes = await rv.RunView<MJInboxChannelTypeEntity>(
         {
             EntityName: 'MJ: Inbox Channel Types',
@@ -215,13 +253,18 @@ async function resolveSendGridAgentInboxAccountDescriptor(
         return { Status: 'not_found' };
     }
 
-    const acctRes = await rv.RunView<{ ID: string; OwnerUserID: string | null }>(
+    const acctRes = await rv.RunView<{
+        ID: string;
+        OwnerUserID: string | null;
+        AgentID: string | null;
+        AddressOrHandle: string | null;
+    }>(
         {
             EntityName: 'MJ: Inbox Accounts',
-            Fields: ['ID', 'OwnerUserID'],
+            Fields: ['ID', 'OwnerUserID', 'AgentID', 'AddressOrHandle'],
             ExtraFilter:
                 `ChannelTypeID='${EscapeSQLString(channelType.ID)}' AND IsActive=1` +
-                ` AND AgentID IS NOT NULL AND LOWER(AddressOrHandle)='${EscapeSQLString(recipientEmail)}'`,
+                ` AND AgentID='${EscapeSQLString(agent.ID)}' AND LOWER(AddressOrHandle)='${EscapeSQLString(recipientEmail)}'`,
             MaxRows: 2,
             ResultType: 'simple',
         },
@@ -232,17 +275,27 @@ async function resolveSendGridAgentInboxAccountDescriptor(
             `Failed to query MJ: Inbox Accounts for '${recipientEmail}': ${acctRes.ErrorMessage || 'RunView failed'}`,
         );
     }
-    if (!acctRes.Results || acctRes.Results.length === 0) {
+    // Enforce exact AgentID and agent owner parity in code as defense in depth against squatting.
+    const validAccounts = (acctRes.Results ?? []).filter(
+        (acct) =>
+            Boolean(acct.ID) &&
+            Boolean(acct.AgentID && UUIDsEqual(acct.AgentID, agent.ID)) &&
+            (acct.AddressOrHandle ?? '').trim().toLowerCase() === recipientEmail &&
+            (!agent.OwnerUserID || Boolean(acct.OwnerUserID && UUIDsEqual(acct.OwnerUserID, agent.OwnerUserID))),
+    );
+    if (validAccounts.length === 0) {
         return { Status: 'not_found' };
     }
-    if (acctRes.Results.length > 1) {
+    if (validAccounts.length > 1) {
         return { Status: 'ambiguous' };
     }
     return {
         Status: 'found',
         ChannelType: channelType,
-        AccountID: acctRes.Results[0].ID,
-        OwnerUserID: acctRes.Results[0].OwnerUserID,
+        AccountID: validAccounts[0].ID,
+        OwnerUserID: validAccounts[0].OwnerUserID,
+        AgentID: agent.ID,
+        AgentOwnerUserID: agent.OwnerUserID ?? null,
     };
 }
 
@@ -573,6 +626,15 @@ export async function BridgeInboundSendGridEmailToAgentInbox(
     }
 
     const ownerUserId = lookup.OwnerUserID?.trim() ?? '';
+    if (lookup.AgentOwnerUserID && (!ownerUserId || !UUIDsEqual(ownerUserId, lookup.AgentOwnerUserID))) {
+        LogError(
+            `[SendGridAgentInboxBridge] Agent Inbox account '${lookup.AccountID}' owner '${ownerUserId || '(empty)'}' does not match agent owner '${lookup.AgentOwnerUserID}'; failing closed.`,
+        );
+        return buildBlockedBridgeResult(
+            'AGENT_INBOX_OWNER_MISMATCH',
+            `Agent Inbox account '${lookup.AccountID}' owner does not match the owning AI agent.`,
+        );
+    }
     const ownerUser = ownerUserId
         ? (options?.ResolveOwnerUser ? options.ResolveOwnerUser(ownerUserId) : UserCache.Instance.UserByID(ownerUserId))
         : undefined;
@@ -587,9 +649,16 @@ export async function BridgeInboundSendGridEmailToAgentInbox(
     }
 
     const account = await loadAgentInboxAccountAsOwner(provider, lookup.AccountID, ownerUser);
-    if (!account) {
+    if (
+        !account ||
+        !account.AgentID ||
+        !lookup.AgentID ||
+        !UUIDsEqual(account.AgentID, lookup.AgentID) ||
+        !account.OwnerUserID ||
+        !UUIDsEqual(account.OwnerUserID, ownerUser.ID)
+    ) {
         LogError(
-            `[SendGridAgentInboxBridge] Owner '${ownerUser.ID}' could not load Agent Inbox account '${lookup.AccountID}'; failing closed.`,
+            `[SendGridAgentInboxBridge] Owner '${ownerUser.ID}' could not verify Agent Inbox account '${lookup.AccountID}' binding to agent '${lookup.AgentID ?? '(unknown)'}'; failing closed.`,
         );
         return buildBlockedBridgeResult(
             'AGENT_INBOX_OWNER_UNAVAILABLE',

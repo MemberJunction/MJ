@@ -5590,9 +5590,9 @@ describe('Cycle 10 review fixes (F-1 through F-4)', () => {
     const nonSharedFilter = rlsFilters.find((r) => r.fields.Name === 'UI: Own Non-Shared Inbox Rows');
     expect(nonSharedFilter).toBeDefined();
     expect(nonSharedFilter!.fields.FilterText).toContain('Org Shared');
-    expect(nonSharedFilter!.fields.FilterText).toContain('NOT EXISTS');
+    expect(nonSharedFilter!.fields.FilterText).toMatch(/EXISTS\s*\(/i);
     expect(nonSharedFilter!.fields.PlatformVariants ?? '').toContain('Org Shared');
-    expect(nonSharedFilter!.fields.PlatformVariants ?? '').toContain('NOT EXISTS');
+    expect(nonSharedFilter!.fields.PlatformVariants ?? '').toMatch(/EXISTS\s*\(/i);
 
     const perms = JSON.parse(
       fs.readFileSync(path.join(repoRoot, 'metadata/entity-permissions/.inbox-entity-permissions.json'), 'utf8'),
@@ -6264,9 +6264,11 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
         IsDraft: true,
       });
       expect(await onSharedAcct.Save()).toBe(false);
-      expect(onSharedAcct.LatestResult?.Message).toMatch(/Org Shared/i);
+      expect(onSharedAcct.LatestResult?.Message).toBe(
+        'Target Inbox account or thread is not accessible for direct message creation.',
+      );
 
-      // 3. Cross-account planting (Personal AccountID targeting Org Shared ThreadID) refused
+      // 3. Cross-account planting (Personal AccountID targeting Org Shared ThreadID) refused with same uniform opaque error (F-15 / M4)
       const crossAcct = makeNewMsg({
         AccountID: personalAcctId,
         ThreadID: sharedThrId,
@@ -6278,7 +6280,7 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
         IsDraft: true,
       });
       expect(await crossAcct.Save()).toBe(false);
-      expect(crossAcct.LatestResult?.Message).toMatch(/must match/i);
+      expect(crossAcct.LatestResult?.Message).toBe(onSharedAcct.LatestResult?.Message);
 
       // 4. Legitimate Personal Outbound draft with placeholder ProviderMessageID passes guard and delegates to super.Save()
       const validPersonal = makeNewMsg({
@@ -6297,7 +6299,7 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
       superSaveSpy.mockRestore();
     }
 
-    // 5. Verify metadata: Thread Create RLS uses Non-Shared filter; Message Create RLS stays OwnerUserID
+    // 5. Verify metadata: Both Thread and Message Create RLS use Non-Shared filter (F-15 / M4)
     const repoRoot = path.resolve(process.cwd(), '../../..');
     const perms = JSON.parse(
       fs.readFileSync(path.join(repoRoot, 'metadata/entity-permissions/.inbox-entity-permissions.json'), 'utf8'),
@@ -6309,7 +6311,7 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
       (p) => String(p.fields.EntityID).endsWith('=MJ: Inbox Messages') && String(p.fields.RoleID).endsWith('=UI'),
     );
     expect(threadUiPerm!.fields.CreateRLSFilterID).toContain('UI: Own Non-Shared Inbox Rows');
-    expect(msgUiPerm!.fields.CreateRLSFilterID).toContain('UI: Own Inbox Rows by OwnerUserID');
+    expect(msgUiPerm!.fields.CreateRLSFilterID).toContain('UI: Own Non-Shared Inbox Rows');
   });
 
   it('F-3: RevertFailedMessageToDraft, SendDraft, and CancelUndoOutbox enforce Update permission and FLS denies on BOTH personal and Org Shared messages', async () => {

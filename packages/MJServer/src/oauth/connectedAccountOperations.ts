@@ -162,6 +162,7 @@ export async function ExecuteDisconnectConnectedAccountFlow(params: {
             TypeId: accountType.ID,
             TypeName: accountType.Name,
             AccountId: accountId,
+            ActingUser: User,
             RevokeAtProvider: async ({ Tokens }) => {
                 await RevokeTokensBestEffort(accountType.Code, Tokens);
             },
@@ -203,6 +204,7 @@ export async function ExecuteDisconnectConnectedAccountFlow(params: {
         TypeId: accountType.ID,
         TypeName: accountType.Name,
         AccountId: accountId,
+        ActingUser: User,
     });
     return {
         Success: true,

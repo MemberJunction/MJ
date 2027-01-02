@@ -27,6 +27,9 @@ vi.mock('@memberjunction/global', () => ({
 
 vi.mock('@memberjunction/core', () => ({
     UserInfo: class UserInfo {},
+    EntityPermissionType: { Read: 'Read', Create: 'Create', Update: 'Update', Delete: 'Delete' },
+    IsAnonymousPrincipal: (u: { ID?: string; IsMagicLinkAnonymous?: boolean; WidgetGuestContext?: unknown } | null | undefined) =>
+        !u || u.IsMagicLinkAnonymous === true || Boolean(u.WidgetGuestContext) || u.ID === '273910DF-28F1-45C1-A8F8-6E9AD8E5F008',
     Metadata: vi.fn().mockImplementation(() => ({
         GetEntityObject: vi.fn()
     })),

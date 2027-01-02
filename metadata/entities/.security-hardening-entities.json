@@ -1,0 +1,102 @@
+[
+  {
+    "_comments": [
+      "F-07: Disable caching and user search API on AI Agent Channel Policy Rules."
+    ],
+    "fields": {
+      "Name": "MJ: AI Agent Channel Policy Rules",
+      "AllowCaching": false,
+      "AllowUserSearchAPI": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Channel Policy Rules"
+    }
+  },
+  {
+    "_comments": [
+      "F-08: Disable caching and user search API on AI Agent Channel Rate Ledgers."
+    ],
+    "fields": {
+      "Name": "MJ: AI Agent Channel Rate Ledgers",
+      "AllowCaching": false,
+      "AllowUserSearchAPI": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Channel Rate Ledgers"
+    }
+  },
+  {
+    "_comments": [
+      "F-09: Disable user search API on AI Agent Session Bridges (AllowCaching=false is already set)."
+    ],
+    "fields": {
+      "Name": "MJ: AI Agent Session Bridges",
+      "AllowCaching": false,
+      "AllowUserSearchAPI": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Session Bridges"
+    }
+  },
+  {
+    "_comments": [
+      "F-45: Disable TrackRecordChanges on MJ: Credentials so rotated/deleted secret ciphertexts do not accumulate in RecordChange.FullRecordJSON."
+    ],
+    "fields": {
+      "Name": "MJ: Credentials",
+      "TrackRecordChanges": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Credentials"
+    }
+  },
+  {
+    "_comments": [
+      "F-45: Disable TrackRecordChanges on MJ: User Connected Accounts so disconnected external account identities do not persist in RecordChange snapshots."
+    ],
+    "fields": {
+      "Name": "MJ: User Connected Accounts",
+      "TrackRecordChanges": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Connected Accounts"
+    }
+  },
+  {
+    "_comments": [
+      "F-46: Align MJ: Inbox Categories with the other operational Unified Inbox tables (TrackRecordChanges=false, AllowCaching=false)."
+    ],
+    "fields": {
+      "Name": "MJ: Inbox Categories",
+      "TrackRecordChanges": false,
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Categories"
+    }
+  },
+  {
+    "_comments": [
+      "F-02: Conversation.RecordingFileID is server-managed; prevent client GraphQL create/update mutations from binding arbitrary FileIDs."
+    ],
+    "fields": {
+      "Name": "MJ: Conversations"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "AllowCreateAPI": false,
+            "AllowUpdateAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Conversations&Name=RecordingFileID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Conversations"
+    }
+  }
+]

@@ -229,6 +229,7 @@ import {
 import { AutoParameterizeLiteralUUIDs } from './uuidFilterParameterizer.js';
 import {
     BuildRLSViewGraph,
+    ContainsSessionOrVolatileFunction,
     NormalizeCatalogObjectKey,
     RLSViewGraph,
     type RLSViewGraphDiagnostics,
@@ -1450,16 +1451,122 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
     protected override ComputeRunViewRLSWhereClause(params: RunViewParams, contextUser?: UserInfo): string {
         const user = contextUser ?? this.CurrentUser;
-        if (!user || !params.EntityName) {
+        if (!user) {
             return '';
         }
-        const entity = this.EntityByName(params.EntityName);
+        const entity = this.ResolveRunViewEntitySync(params);
         if (!entity) {
             return '';
         }
-        return entity.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '', undefined, undefined, {
-            HasNativePolicy: this.entityHasNativeRLSPolicy(entity, 'Read'),
+        const directClause = entity.GetEffectiveRowFilterWhereClause(
+            user,
+            EntityPermissionType.Read,
+            '',
+            undefined,
+            this.PlatformKey,
+            {
+                HasNativePolicy: this.entityHasNativeRLSPolicy(entity, 'Read'),
+            }
+        );
+
+        if (directClause === '(1=0)') {
+            return directClause;
+        }
+
+        const joinedSegment = this.computeRunViewJoinedRLSCacheSegment(entity, params, user, directClause);
+        if (!joinedSegment) {
+            return directClause;
+        }
+        return directClause ? `${directClause}|${joinedSegment}` : joinedSegment;
+    }
+
+    /**
+     * Computes an additional cache-key partition segment when a `RunView`'s direct RLS clause uses
+     * session/volatile SQL functions or when the entity's `BaseView` / `AlternateBaseView`
+     * transitively joins native-RLS-protected tables (`_rlsViewGraph` + `ComputeRLSCachePosture`,
+     * F-25). Returns `''` when the view touches no joined RLS tables and the caller is unrestricted,
+     * preserving shared cache slots for ordinary metadata/catalog views.
+     */
+    private computeRunViewJoinedRLSCacheSegment(
+        entity: EntityInfo,
+        params: RunViewParams,
+        user: UserInfo,
+        directClause: string
+    ): string {
+        if (directClause && ContainsSessionOrVolatileFunction(directClause, this.Dialect)) {
+            return `scope:${ComputeRunQueryRLSScopeKey(user)}`;
+        }
+        if (!this.EnableRLSSessionStamping || entity.ExternalDataSourceID) {
+            return '';
+        }
+        if (!this._rlsViewGraph || !this._verifiedRLSCatalogStamp || this._verifiedRLSCatalogStamp !== this._rlsViewGraph.CatalogStamp) {
+            // Fail closed to caller-scoped partition whenever native RLS stamping is active but
+            // the live view dependency graph has not yet converged with the verified catalog stamp.
+            return `scope:${ComputeRunQueryRLSScopeKey(user)}`;
+        }
+
+        const rootRelation = this.resolveRunViewCatalogRelationKey(entity, params);
+        if (!rootRelation) {
+            return `scope:${ComputeRunQueryRLSScopeKey(user)}`;
+        }
+
+        const verifiedNative = this._verifiedNativeReadEntitiesRef === this.Entities
+            ? this._verifiedNativeReadEntities
+            : GenericDatabaseProvider.EMPTY_STRING_SET;
+        const verifiedView = this._verifiedViewReadEntitiesRef === this.Entities
+            ? this._verifiedViewReadEntities
+            : GenericDatabaseProvider.EMPTY_STRING_SET;
+        const driftEntities = this._rlsDriftEntities && this._rlsDriftEntities.size > 0
+            ? new Set(this._rlsDriftEntities.keys())
+            : GenericDatabaseProvider.EMPTY_STRING_SET;
+
+        const isNarrowed = this.isCallerNarrowedForRLSCache(user);
+        const posture = ComputeRLSCachePosture({
+            Platform: this.PlatformKey as DatabasePlatform,
+            Dialect: this.Dialect,
+            Entities: this.Entities,
+            User: user,
+            ViewGraph: this._rlsViewGraph,
+            VerifiedNativeReadEntities: verifiedNative,
+            VerifiedViewReadEntities: verifiedView,
+            DriftEntities: driftEntities,
+            RootRelations: [rootRelation],
+            // Evaluate view-graph reachability first so purely unprotected lookup views
+            // (Kind === 'nothing-protected') remain unpartitioned; any non-trivial posture
+            // for a narrowed caller fails closed to per-caller scope below.
+            IsCallerNarrowed: false,
+            DefaultSchema: this.MJCoreSchemaName,
         });
+
+        if (posture.Kind === 'nothing-protected') {
+            return '';
+        }
+        if (isNarrowed || posture.Kind === 'per-user') {
+            return `scope:${ComputeRunQueryRLSScopeKey(user)}`;
+        }
+        if ((posture.Kind === 'filtered' || posture.Kind === 'exempt-everywhere') && posture.PostureKey) {
+            return `posture:${posture.PostureKey}`;
+        }
+        return `scope:${ComputeRunQueryRLSScopeKey(user)}`;
+    }
+
+    /** Resolves the normalized `schema.view` key for a `RunView` call's BaseView or AlternateBaseView. */
+    private resolveRunViewCatalogRelationKey(entity: EntityInfo, params: RunViewParams): string | null {
+        const abvName = GetEffectiveAlternateBaseViewName(params);
+        if (abvName) {
+            const normalizedAbv = abvName.trim().toLowerCase();
+            const alt = (entity.AlternateBaseViews ?? []).find(
+                v => v.IsUsable && v.Name?.trim().toLowerCase() === normalizedAbv
+            );
+            if (!alt || !alt.ViewName) {
+                return null;
+            }
+            return NormalizeCatalogObjectKey(alt.EffectiveSchemaName || entity.SchemaName, alt.ViewName);
+        }
+        if (!entity.BaseView) {
+            return null;
+        }
+        return NormalizeCatalogObjectKey(entity.SchemaName, entity.BaseView);
     }
 
     /**
@@ -14103,7 +14210,47 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     : `Access denied: ${entityName} is an internal server-only entity and cannot be read via Datasets by non-system callers.`,
             };
         }
-        if (!contextUser || datasetName === GenericDatabaseProvider._mjMetadataDatasetName) {
+        if (!contextUser) {
+            return { Filter: filter, RowFilter: '', Refusal: null };
+        }
+        if (datasetName === GenericDatabaseProvider._mjMetadataDatasetName) {
+            const entityLower = entityName.trim().toLowerCase();
+            const isScopeLimited =
+                Boolean(contextUser.IsMagicLinkAnonymous) ||
+                Boolean(contextUser.WidgetGuestContext) ||
+                Boolean(contextUser.MagicLinkScope);
+            // M11: MJ_Metadata skips generic CanRead for core schema bootstrap, but user-authored
+            // Dashboards and saved Query SQLs must never leak across principals or to scope-limited guests.
+            if (isScopeLimited && (entityLower === 'mj: dashboards' || entityLower === 'mj: queries' || entityLower === 'mj: query sqls')) {
+                return { Filter: '1=0', RowFilter: '', Refusal: null };
+            }
+            if (entityLower === 'mj: dashboards' && !this.isSystemCaller(contextUser) && contextUser.Type?.trim().toLowerCase() !== 'owner') {
+                const escapedUid = EscapeSQLString(contextUser.ID);
+                const entity = this.EntityByName(entityName);
+                const rlsClause = entity
+                    ? entity.GetEffectiveRowFilterWhereClause(contextUser, EntityPermissionType.Read, '', undefined, this.PlatformKey)
+                    : '';
+                if (rlsClause) {
+                    return { Filter: filter, RowFilter: rlsClause, Refusal: null };
+                }
+                const uidCol = this.QuoteIdentifier('UserID');
+                const idCol = this.QuoteIdentifier('ID');
+                const typeCol = this.QuoteIdentifier('Type');
+                const rpTbl = `${this.QuoteIdentifier(this.MJCoreSchemaName)}.${this.QuoteIdentifier('ResourcePermission')}`;
+                const rtTbl = `${this.QuoteIdentifier(this.MJCoreSchemaName)}.${this.QuoteIdentifier('ResourceType')}`;
+                const urTbl = `${this.QuoteIdentifier(this.MJCoreSchemaName)}.${this.QuoteIdentifier('UserRole')}`;
+                const dashboardOwnerOrGranted =
+                    `(${typeCol} = 'Code' OR ${uidCol} = '${escapedUid}' OR ${uidCol} IS NULL OR EXISTS (` +
+                    `SELECT 1 FROM ${rpTbl} rp INNER JOIN ${rtTbl} rt ON rt.${idCol} = rp.${this.QuoteIdentifier('ResourceTypeID')} ` +
+                    `WHERE rt.${this.QuoteIdentifier('Name')} = 'Dashboards' ` +
+                    `AND LOWER(CAST(rp.${this.QuoteIdentifier('ResourceRecordID')} AS VARCHAR(450))) = LOWER(CAST(${idCol} AS VARCHAR(450))) ` +
+                    `AND rp.${this.QuoteIdentifier('Status')} = 'Approved' ` +
+                    `AND (rp.${this.QuoteIdentifier('StartSharingAt')} IS NULL OR rp.${this.QuoteIdentifier('StartSharingAt')} <= ${this.Dialect.CurrentTimestampUTC()}) ` +
+                    `AND (rp.${this.QuoteIdentifier('EndSharingAt')} IS NULL OR rp.${this.QuoteIdentifier('EndSharingAt')} >= ${this.Dialect.CurrentTimestampUTC()}) ` +
+                    `AND ((rp.${this.QuoteIdentifier('Type')} = 'User' AND rp.${uidCol} = '${escapedUid}') ` +
+                    `OR (rp.${this.QuoteIdentifier('Type')} = 'Role' AND rp.${this.QuoteIdentifier('RoleID')} IN (SELECT ${this.QuoteIdentifier('RoleID')} FROM ${urTbl} WHERE ${uidCol} = '${escapedUid}')))))`;
+                return { Filter: filter, RowFilter: dashboardOwnerOrGranted, Refusal: null };
+            }
             return { Filter: filter, RowFilter: '', Refusal: null };
         }
 

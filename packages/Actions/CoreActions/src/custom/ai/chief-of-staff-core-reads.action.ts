@@ -1,7 +1,7 @@
 import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { ActionEngineServer, BaseAction } from '@memberjunction/actions';
 import { EscapeSQLString, IndexByUUID, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
-import { IMetadataProvider, LimitsConfigResolver, LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, IsOwnerOrSystemUser, LimitsConfigResolver, LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import {
     MJAIAgentRequestEntity,
     MJAIAgentSuggestionEntity,
@@ -88,15 +88,55 @@ function extractContextAgentId(context: ActionRunContext | null | undefined): st
     return undefined;
 }
 
-function resolveTargetAgent(params: RunActionParams): MJAIAgentEntityExtended | null {
+/**
+ * F-44: Enforces CanUserViewAgent + personal derived-agent OwnerUserID checks so global
+ * AIEngine.Instance.Agents lookups never disclose another user's private derived agent.
+ */
+function isAgentVisibleToUser(agent: MJAIAgentEntityExtended, contextUser: UserInfo): boolean {
+    const isPersonalDerived = Boolean((agent.BaseAgentID || agent.ParentID) && agent.OwnerUserID);
+    if (isPersonalDerived && !UUIDsEqual(agent.OwnerUserID, contextUser.ID) && !IsOwnerOrSystemUser(contextUser)) {
+        return false;
+    }
+    if (typeof AIEngine.Instance.CanUserViewAgent === 'function' && !AIEngine.Instance.CanUserViewAgent(agent.ID, contextUser)) {
+        return false;
+    }
+    return true;
+}
+
+function resolveTargetAgent(params: RunActionParams, contextUser: UserInfo): MJAIAgentEntityExtended | null {
     const explicitId = readStringParam(params, 'AgentID') ?? extractContextAgentId(params.Context as ActionRunContext | null | undefined);
     if (explicitId) {
-        return AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, explicitId)) ?? null;
+        const match = AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, explicitId)) ?? null;
+        return match && isAgentVisibleToUser(match, contextUser) ? match : null;
     }
     const explicitName = readStringParam(params, 'AgentName') ?? DEFAULT_AGENT_NAME;
+    const accessibleMatches = AIEngine.Instance.Agents.filter(
+        (a) => a.Name.trim().toLowerCase() === explicitName.toLowerCase() && isAgentVisibleToUser(a, contextUser)
+    );
     return (
-        AIEngine.Instance.Agents.find((a) => a.Name.trim().toLowerCase() === explicitName.toLowerCase()) ??
+        accessibleMatches.find((a) => a.OwnerUserID && UUIDsEqual(a.OwnerUserID, contextUser.ID)) ??
+        accessibleMatches.find((a) => !a.BaseAgentID) ??
+        accessibleMatches[0] ??
         null
+    );
+}
+
+/** True only when a user policy explicitly opts into colleague directory visibility for inter-agent coordination. */
+function isPolicyInterAgentDirectoryVisible(policy: MJAIAgentUserPolicyEntity): boolean {
+    const settingsObj: object | null =
+        policy.SettingsObject && typeof policy.SettingsObject === 'object'
+            ? policy.SettingsObject
+            : typeof policy.Settings === 'string'
+              ? SafeJSONParse<Record<string, unknown>>(policy.Settings)
+              : policy.Settings && typeof policy.Settings === 'object'
+                ? policy.Settings
+                : null;
+    if (!settingsObj) {
+        return false;
+    }
+    return (
+        Reflect.get(settingsObj, 'interAgentDirectoryVisible') === true ||
+        Reflect.get(settingsObj, 'InterAgentDirectoryVisible') === true
     );
 }
 
@@ -155,7 +195,7 @@ export class GetMyAgentContextAction extends BaseAction {
             }
 
             await AIEngine.Instance.Config(false, contextUser);
-            const agent = resolveTargetAgent(params);
+            const agent = resolveTargetAgent(params, contextUser);
             if (!agent) {
                 return {
                     Success: false,
@@ -329,7 +369,7 @@ export class AssembleMyBriefingAction extends BaseAction {
                 ActionEngineServer.Instance.Config(false, contextUser),
             ]);
 
-            const agent = resolveTargetAgent(params);
+            const agent = resolveTargetAgent(params, contextUser);
             if (!agent) {
                 return {
                     Success: false,
@@ -776,7 +816,7 @@ export class ListMyAgentRoutinesAction extends BaseAction {
             }
 
             await AIEngine.Instance.Config(false, contextUser);
-            const agent = resolveTargetAgent(params);
+            const agent = resolveTargetAgent(params, contextUser);
             const statusFilter = readStringParam(params, 'Status');
             const workstreamFilter = readStringParam(params, 'WorkstreamKey')?.toLowerCase();
             const maxRows = readNumberParam(params, 'MaxRows', 50, 1, 100);
@@ -1117,7 +1157,7 @@ export class CancelAgentWakeAction extends BaseAction {
             }
 
             await AIEngine.Instance.Config(false, contextUser);
-            const agent = resolveTargetAgent(params);
+            const agent = resolveTargetAgent(params, contextUser);
             const md: IMetadataProvider = params.Provider ?? Metadata.Provider;
             const rv = RunView.FromMetadataProvider(md);
 
@@ -1265,26 +1305,33 @@ export class FindColleagueAction extends BaseAction {
             }
 
             await AIEngine.Instance.Config(false, contextUser);
-            const cosAgent = resolveTargetAgent(params);
-            const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
+            const cosAgent = resolveTargetAgent(params, contextUser);
 
             const filteredUsers = res.Results.filter(
                 (u) => includeSelf || !UUIDsEqual(u.ID, contextUser.ID)
             );
 
+            // F-44: Do NOT probe other users' MJ: AI Agent User Policies as systemUser.
+            // Evaluate policy status strictly under contextUser (which honors owner-only RLS) and
+            // only disclose a colleague's AcceptsInterAgentCoordination when they explicitly opted
+            // into directory visibility (Settings.interAgentDirectoryVisible === true).
             const colleagues = await Promise.all(
                 filteredUsers.map(async (u) => {
                     let acceptsInterAgent = false;
-                    if (cosAgent) {
+                    const isSelf = UUIDsEqual(u.ID, contextUser.ID);
+                    if (cosAgent && (isSelf || IsOwnerOrSystemUser(contextUser))) {
                         const pol = await AgentUserPolicyEngine.Instance.ResolvePolicyForAgentAndUser(
                             cosAgent.ID,
                             u.ID,
-                            systemUser,
+                            contextUser,
                             { provider: md }
                         );
                         if (pol.status === 'found' && pol.policy) {
+                            const optedIn = isSelf || isPolicyInterAgentDirectoryVisible(pol.policy);
                             acceptsInterAgent =
-                                pol.policy.Status === 'Active' && pol.policy.AllowInterAgentCoordination !== false;
+                                optedIn &&
+                                pol.policy.Status === 'Active' &&
+                                pol.policy.AllowInterAgentCoordination === true;
                         }
                     }
                     return {

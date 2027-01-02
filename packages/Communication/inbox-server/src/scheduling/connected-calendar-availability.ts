@@ -26,6 +26,7 @@ import {
 } from '@memberjunction/global';
 import type { SchedulingBusyStatus } from '@memberjunction/scheduling-core';
 import {
+  BuildCalendarSourceID,
   GetSharedInboxCalendarService,
   ParseCalendarSourceID,
 } from '../engine/inbox-calendar-service.js';
@@ -564,14 +565,22 @@ async function fetchFreeBusyViaInboxCalendarService(params: {
   Blocks: LiveCalendarFreeBusyBlock[];
   CoveredAccountIds: string[];
 }> {
-  const inboxLinkedAccounts = params.Accounts.filter((a) => Boolean(a.InboxAccountID));
+  // Security (F-30): Only query active, included Inbox-linked calendars via explicit SourceIDs
+  // so OwnerOnly, IncludeInFreeBusy=false, or Paused calendars are NEVER queried or attributed.
+  const inboxLinkedAccounts = params.Accounts.filter(
+    (a) => Boolean(a.InboxAccountID) && a.IncludeInFreeBusy !== false && (a.Status ?? 'Active') === 'Active',
+  );
   if (inboxLinkedAccounts.length === 0) {
     return { Attempted: false, Success: false, IsComplete: false, Blocks: [], CoveredAccountIds: [] };
   }
-  const accountByInboxId = new UUIDMap<MJCalendarAvailabilityAccountEntity>();
+  const accountByInboxId = new UUIDMap<MJCalendarAvailabilityAccountEntity[]>();
+  const sourceIds: string[] = [];
   for (const acct of inboxLinkedAccounts) {
     if (acct.InboxAccountID) {
-      accountByInboxId.Set(acct.InboxAccountID, acct);
+      const list = accountByInboxId.Get(acct.InboxAccountID) ?? [];
+      list.push(acct);
+      accountByInboxId.Set(acct.InboxAccountID, list);
+      sourceIds.push(BuildCalendarSourceID(acct.InboxAccountID, (acct.CalendarID ?? '').trim() || 'primary'));
     }
   }
   try {
@@ -579,6 +588,7 @@ async function fetchFreeBusyViaInboxCalendarService(params: {
       WindowStartIso: params.RangeStart.toISOString(),
       WindowEndIso: params.RangeEnd.toISOString(),
       TimeZone: params.TimeZone,
+      SourceIDs: sourceIds,
     });
     if (!fb.Success) {
       return { Attempted: true, Success: false, IsComplete: false, Blocks: [], CoveredAccountIds: [] };
@@ -604,10 +614,24 @@ async function fetchFreeBusyViaInboxCalendarService(params: {
 
 function mapCalendarFreeBusyIntervalToStrippedBlock(
   interval: CalendarFreeBusyInterval,
-  accountByInboxId: UUIDMap<MJCalendarAvailabilityAccountEntity>,
+  accountByInboxId: UUIDMap<MJCalendarAvailabilityAccountEntity[]>,
 ): LiveCalendarFreeBusyBlock | null {
   const parsed = ParseCalendarSourceID(interval.SourceID);
-  const matchedAcct = parsed ? accountByInboxId.Get(parsed.AccountID) : undefined;
+  if (!parsed) {
+    return null;
+  }
+  const candidates = accountByInboxId.Get(parsed.AccountID);
+  if (!candidates || candidates.length === 0) {
+    // Security (F-30): Fail closed for any interval whose source does not belong to an included account.
+    return null;
+  }
+  const intervalCalLower = (parsed.CalendarID || 'primary').trim().toLowerCase();
+  const matchedAcct = candidates.find(
+    (acct) => ((acct.CalendarID ?? '').trim() || 'primary').toLowerCase() === intervalCalLower,
+  );
+  if (!matchedAcct) {
+    return null;
+  }
   const status = mapShowAsToSchedulingBusyStatus(interval.Status, matchedAcct);
   if (!status) {
     return null;
@@ -619,8 +643,8 @@ function mapCalendarFreeBusyIntervalToStrippedBlock(
   }
   // Privacy-stripped: Subject, SourceLabel, and attendee metadata are intentionally discarded here.
   return {
-    AccountID: matchedAcct?.ID,
-    InboxAccountID: parsed?.AccountID,
+    AccountID: matchedAcct.ID,
+    InboxAccountID: parsed.AccountID,
     StartAt: startAt,
     EndAt: endAt,
     Status: status,

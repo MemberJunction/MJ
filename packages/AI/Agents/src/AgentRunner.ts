@@ -810,7 +810,7 @@ export class AgentRunner {
             // memory scope from THIS conversation's resolved identity / prior-conversation chain so the
             // existing note injection surfaces the recap a prior session left. Returns immediately (no DB
             // read) for every ordinary agent run — see the ReturningVisitorContext hot-path guard in the method.
-            await this.applyReturningVisitorMemoryScope(modifiedParams, conversationId, contextUser, md);
+            await this.applyReturningVisitorMemoryScope(modifiedParams, conversationId, conversationWriter, md);
 
             const agentResult = await this.RunAgent<C, R>(modifiedParams);
 

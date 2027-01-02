@@ -262,23 +262,94 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
     }
 
     /**
+     * Resolves the trusted confined root directory (`_overrideDir` from constructor or server
+     * `MJ_MOCK_COMM_DIR` environment variable). Returns `null` when neither is configured so
+     * caller-supplied credentials (`mockDir`/`FixtureFilePath`) can NEVER bootstrap arbitrary
+     * filesystem access when the server has not opted into LocalJson mock storage (`F-16` / `N-2`).
+     */
+    private getConfinedRootDir(): string | null {
+        if (this._overrideDir) {
+            return path.resolve(this._overrideDir);
+        }
+        const envDir = process.env[MJ_MOCK_COMM_DIR_ENV]?.trim();
+        return envDir && envDir.length > 0 ? path.resolve(envDir) : null;
+    }
+
+    /**
+     * Verifies `candidatePath` stays strictly inside `confinedRoot` (or equals `confinedRoot` when
+     * `allowEqual` is true), resolving symlinks on the nearest existing ancestor to block traversal
+     * and symlink escapes (`F-16` / `N-2`).
+     */
+    private isPathConfinedWithinRoot(
+        candidatePath: string,
+        confinedRoot: string,
+        allowEqual: boolean = false,
+    ): boolean {
+        const resolvedRoot = this.resolveRealPathOrFallback(path.resolve(confinedRoot));
+        const resolvedCandidate = this.resolveRealPathOrFallback(path.resolve(candidatePath));
+        if (allowEqual && resolvedCandidate === resolvedRoot) {
+            return true;
+        }
+        const prefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : `${resolvedRoot}${path.sep}`;
+        return resolvedCandidate.startsWith(prefix);
+    }
+
+    private resolveRealPathOrFallback(targetPath: string): string {
+        const resolved = path.resolve(targetPath);
+        const tail: string[] = [];
+        let cursor = resolved;
+        while (!fs.existsSync(cursor)) {
+            const parent = path.dirname(cursor);
+            if (parent === cursor) {
+                return resolved;
+            }
+            tail.unshift(path.basename(cursor));
+            cursor = parent;
+        }
+        try {
+            const realBase = fs.realpathSync(cursor);
+            return tail.length > 0 ? path.join(realBase, ...tail) : realBase;
+        } catch {
+            return resolved;
+        }
+    }
+
+    /**
      * Resolves the filesystem directory for JSON mailbox files, returning null when unconfigured.
+     * Enforces N-2 path confinement: requires a trusted root (`_overrideDir` or `MJ_MOCK_COMM_DIR`)
+     * and rejects any credential-supplied `mockDir` or `FixtureFilePath` escaping that root.
      */
     public ResolveDataDir(credentials?: ProviderCredentialsBase): string | null {
+        const confinedRoot = this.getConfinedRootDir();
+        if (!confinedRoot) {
+            return null;
+        }
         const localCreds = credentials as LocalJsonCommunicationCredentials | undefined;
         const fixturePath = localCreds?.FixtureFilePath?.trim() || this._fixtureFilePath;
         if (fixturePath) {
-            return path.dirname(fixturePath);
+            const resolvedFixture = path.isAbsolute(fixturePath)
+                ? path.resolve(fixturePath)
+                : path.resolve(confinedRoot, fixturePath);
+            if (!this.isPathConfinedWithinRoot(resolvedFixture, confinedRoot, false)) {
+                throw new Error(
+                    `${LOCAL_JSON_COMMUNICATION_PROVIDER_NAME} refused FixtureFilePath outside confined root directory.`
+                );
+            }
+            return path.dirname(resolvedFixture);
         }
         const credDir = localCreds?.mockDir?.trim();
         if (credDir) {
-            return credDir;
+            const resolvedCredDir = path.isAbsolute(credDir)
+                ? path.resolve(credDir)
+                : path.resolve(confinedRoot, credDir);
+            if (!this.isPathConfinedWithinRoot(resolvedCredDir, confinedRoot, true)) {
+                throw new Error(
+                    `${LOCAL_JSON_COMMUNICATION_PROVIDER_NAME} refused mockDir outside confined root directory.`
+                );
+            }
+            return resolvedCredDir;
         }
-        if (this._overrideDir) {
-            return this._overrideDir;
-        }
-        const envDir = process.env[MJ_MOCK_COMM_DIR_ENV]?.trim();
-        return envDir && envDir.length > 0 ? envDir : null;
+        return confinedRoot;
     }
 
     /**
@@ -314,19 +385,46 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
     }
 
     /**
-     * Returns the full JSON file path for a mailbox identifier.
+     * Returns the full JSON file path for a mailbox identifier strictly confined within the
+     * configured root directory (`_overrideDir` or `MJ_MOCK_COMM_DIR`).
      */
     public GetMailboxFilePath(identifier: string, credentials?: ProviderCredentialsBase): string | null {
+        const confinedRoot = this.getConfinedRootDir();
+        if (!confinedRoot) {
+            return null;
+        }
+        if (/[\\/]|\.\./.test(identifier)) {
+            throw new Error(
+                `${LOCAL_JSON_COMMUNICATION_PROVIDER_NAME} refused mailbox identifier containing path traversal or separators.`
+            );
+        }
         const localCreds = credentials as LocalJsonCommunicationCredentials | undefined;
         const explicitFixture = localCreds?.FixtureFilePath?.trim() || this._fixtureFilePath;
         if (explicitFixture) {
-            return explicitFixture;
+            const resolvedFixture = path.isAbsolute(explicitFixture)
+                ? path.resolve(explicitFixture)
+                : path.resolve(confinedRoot, explicitFixture);
+            if (
+                !this.isPathConfinedWithinRoot(resolvedFixture, confinedRoot, false) ||
+                !resolvedFixture.toLowerCase().endsWith('.json')
+            ) {
+                throw new Error(
+                    `${LOCAL_JSON_COMMUNICATION_PROVIDER_NAME} refused FixtureFilePath outside confined root directory.`
+                );
+            }
+            return resolvedFixture;
         }
         const dir = this.ResolveDataDir(credentials);
         if (!dir) {
             return null;
         }
-        return path.join(dir, LocalJsonCommunicationProvider.SanitizeMailboxFilename(identifier));
+        const candidate = path.resolve(dir, LocalJsonCommunicationProvider.SanitizeMailboxFilename(identifier));
+        if (!this.isPathConfinedWithinRoot(candidate, confinedRoot, false)) {
+            throw new Error(
+                `${LOCAL_JSON_COMMUNICATION_PROVIDER_NAME} refused resolved mailbox path outside confined root directory.`
+            );
+        }
+        return candidate;
     }
 
     /**

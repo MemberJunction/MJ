@@ -12,12 +12,16 @@
  * @module @memberjunction/server/rest/OAuthCallbackHandler
  */
 
+import crypto from 'node:crypto';
 import express from 'express';
 import { LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
-import { IsValidUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { OAuthManager, MCPClientManager } from '@memberjunction/ai-mcp-client';
+import { OAuthManager, MCPClientManager, RedactOAuthUrlForLog } from '@memberjunction/ai-mcp-client';
 import type { MCPServerOAuthConfig } from '@memberjunction/ai-mcp-client';
+import { GetImpersonationSession } from '../auth/impersonationGuard.js';
+import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
+import { ResolveStateHmacSecret } from '../oauth/connectedAccountStateCrypto.js';
 import { CreateRouteRateLimiter } from './routeRateLimit.js';
 import type { RouteRateLimitSettings } from '../routeRateLimitConfigUnits.js';
 
@@ -30,13 +34,31 @@ const ENTITY_MCP_SERVERS = 'MJ: MCP Servers';
 /** Entity name for OAuth Authorization States */
 const ENTITY_OAUTH_AUTHORIZATION_STATES = 'MJ: O Auth Authorization States';
 
-const UUID_SHAPE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+/** Browser-binding cookie name for MCP OAuth flows (HttpOnly; SameSite=Lax; Secure on HTTPS). */
+export const MCP_OAUTH_BINDING_COOKIE_NAME = 'mj_mcp_oauth_cb';
+
+/** Cookie TTL in seconds matching the 5-minute MCP OAuth authorization state window. */
+const MCP_OAUTH_COOKIE_MAX_AGE_SECONDS = 5 * 60; // 300s matching DEFAULT_AUTH_TIMEOUT_MINUTES
+
+/** 16-byte CSPRNG nonce length per CSP Level 3 §8 for callback HTML responses. */
+const CSP_NONCE_BYTE_LENGTH = 16; // 128-bit CSP nonce entropy
+
+/** 32-byte HKDF output length for HMAC-SHA256 browser-binding key derivation. */
+const DERIVED_KEY_BYTE_LENGTH = 32; // 256-bit HMAC key length
+
+/** Maximum accepted state parameter length before lookup. */
+const MAX_STATE_PARAM_LENGTH = 256; // Bounded length guard matching nvarchar(128) + margin
+
+/** Domain-separated HKDF info string for MCP OAuth browser-binding cookie tokens. */
+const MCP_COOKIE_BINDING_HKDF_INFO = 'mj-mcp-oauth-browser-binding-v1';
+
+const LOOPBACK_HOSTS = new Set<string>(['localhost', '127.0.0.1', '::1', '[::1]']);
 
 function sqlUuid(value: string, argName: string): string {
-    if (typeof value !== 'string' || !UUID_SHAPE.test(value)) {
+    if (typeof value !== 'string' || !IsValidUUID(value)) {
         throw new Error(`${argName} must be a UUID`);
     }
-    return value;
+    return EscapeSQLString(value);
 }
 
 /**
@@ -66,6 +88,18 @@ export interface OAuthCallbackHandlerOptions {
      * as a side effect, which makes this handler unimportable in any context without one.
      */
     allowedFrontendOrigins: string[];  // case-violation-ok-legacy-back-compat: renaming it broke a use the checker could not see from the declaration — the compile proved it
+
+    /**
+     * When `true` (local wildcard dev mode only), permits `http:` loopback origins
+     * (`localhost`, `127.0.0.1`, `[::1]`) as `frontendReturnUrl` targets. Defaults to `false`.
+     */
+    AllowAnyLoopbackOrigin?: boolean;
+
+    /**
+     * Optional override for the HMAC secret used to bind the browser cookie to the OAuth state
+     * (primarily for deterministic unit testing). Defaults to `MJ_OAUTH_STATE_HMAC_SECRET`.
+     */
+    StateHmacSecret?: string;
 
     /**
      * Per-route limiter settings for the unauthenticated callback routes and the authenticated
@@ -140,12 +174,15 @@ export class OAuthCallbackHandler {
         this.authenticatedRouter.get('/status/:stateParameter', ...authenticatedLimiter, this.getStatus.bind(this));
         this.authenticatedRouter.post('/initiate', ...authenticatedLimiter, this.initiateFlow.bind(this));
         this.authenticatedRouter.post('/exchange', ...authenticatedLimiter, this.handleExchange.bind(this));
+        this.authenticatedRouter.post('/complete', ...authenticatedLimiter, this.handleExchange.bind(this));
     }
 
     /**
      * Renders a success page after OAuth authorization completes.
      */
     private handleSuccessPage(req: express.Request, res: express.Response): void {
+        const nonce = crypto.randomBytes(CSP_NONCE_BYTE_LENGTH).toString('base64url');
+        this.setHtmlSecurityHeaders(res, nonce);
         const { connectionId } = req.query;
         const safeConnectionId = connectionId ? this.escapeHtml(String(connectionId)) : '';
         res.status(200).send(`
@@ -155,7 +192,7 @@ export class OAuthCallbackHandler {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Authorization Successful</title>
-    <style>
+    <style nonce="${nonce}">
         body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); }
         .container { background: white; padding: 3rem; border-radius: 1rem; box-shadow: 0 20px 60px rgba(0,0,0,0.3); text-align: center; max-width: 400px; }
         .icon { font-size: 4rem; margin-bottom: 1rem; }
@@ -180,6 +217,8 @@ export class OAuthCallbackHandler {
      * Renders an error page when OAuth authorization fails.
      */
     private handleErrorPage(req: express.Request, res: express.Response): void {
+        const nonce = crypto.randomBytes(CSP_NONCE_BYTE_LENGTH).toString('base64url');
+        this.setHtmlSecurityHeaders(res, nonce);
         const { error, error_description } = req.query;
         const errorCode = this.escapeHtml(error ? String(error) : 'unknown_error');
         const errorMessage = this.escapeHtml(error_description ? String(error_description) : 'An error occurred during authorization.');
@@ -191,7 +230,7 @@ export class OAuthCallbackHandler {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Authorization Failed</title>
-    <style>
+    <style nonce="${nonce}">
         body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); }
         .container { background: white; padding: 3rem; border-radius: 1rem; box-shadow: 0 20px 60px rgba(0,0,0,0.3); text-align: center; max-width: 400px; }
         .icon { font-size: 4rem; margin-bottom: 1rem; }
@@ -217,25 +256,34 @@ export class OAuthCallbackHandler {
     /**
      * Handles the OAuth authorization callback.
      *
-     * This endpoint is unauthenticated - the auth server redirects here after user consent.
-     * We validate the state parameter and exchange the code for tokens.
+     * Verifies the `HttpOnly; SameSite=Lax` browser-binding cookie in constant time against
+     * `(state, userId, connectionId)` before exchanging the authorization code, preventing
+     * Login CSRF and cross-user account mix-up attacks (F-11). Never logs raw `code` or `state`.
      *
      * @param req - Express request
      * @param res - Express response
      */
     private async handleCallback(req: express.Request, res: express.Response): Promise<void> {
-        LogStatus(`[OAuth Callback] Received callback: ${req.originalUrl}`);
+        this.setApiSecurityHeaders(res);
         const { code, state, error, error_description } = req.query;
-        LogStatus(`[OAuth Callback] Parameters - state: ${state}, code: ${code ? 'present' : 'missing'}, error: ${error || 'none'}`);
+        // SECURITY: never log req.originalUrl or raw code/state parameters — redact query string.
+        const safePath = RedactOAuthUrlForLog(req.originalUrl ?? req.path ?? '/oauth/callback');
+        LogStatus(
+            `[OAuth Callback] Received callback on ${safePath} ` +
+            `(hasState=${Boolean(state)}, hasCode=${Boolean(code)}, hasError=${Boolean(error)})`
+        );
 
-        // Validate state parameter is present
-        if (!state || typeof state !== 'string') {
-            this.redirectToError(res, 'invalid_request', 'Missing state parameter');
+        // Always clear the single-use browser-binding cookie once the callback hits.
+        this.clearBrowserBindingCookie(req, res);
+
+        // Validate state parameter is present and bounded
+        if (!state || typeof state !== 'string' || state.length > MAX_STATE_PARAM_LENGTH) {
+            this.redirectToError(res, 'invalid_request', 'Missing or invalid state parameter');
             return;
         }
 
         try {
-            // Get system user for initial lookup
+            // Get system user for initial state lookup
             const systemUser = this.getSystemUser();
             if (!systemUser) {
                 LogError('[OAuth Callback] System user not available');
@@ -250,10 +298,54 @@ export class OAuthCallbackHandler {
                 return;
             }
 
+            // Reject non-Pending or expired states before touching upstream token endpoints
+            if (authState.status !== 'Pending' || new Date() >= authState.expiresAt) {
+                this.redirectToError(
+                    res,
+                    'invalid_state',
+                    'Authorization state has already been used or expired',
+                    authState.frontendReturnUrl
+                );
+                return;
+            }
+
+            // SECURITY (F-11): Verify browser-binding cookie in constant time to prevent Login CSRF / account mix-up.
+            const cookieValue = this.readCookieValue(req, MCP_OAUTH_BINDING_COOKIE_NAME);
+            if (!this.verifyBrowserBindingToken(cookieValue, state, authState.userId, authState.connectionId)) {
+                LogError(`[OAuth Callback] Browser-binding cookie verification failed for connection ${authState.connectionId}`);
+                this.redirectToError(
+                    res,
+                    'invalid_state',
+                    'Authorization browser session verification failed. Please retry from MemberJunction.',
+                    authState.frontendReturnUrl
+                );
+                return;
+            }
+
+            // If an authenticated user is attached on the request, enforce principal parity and reject scope-limited/impersonated sessions.
+            const attachedUser = req['mjUser'] as UserInfo | undefined;
+            if (attachedUser) {
+                if (
+                    !UUIDsEqual(attachedUser.ID, authState.userId) ||
+                    IsScopeLimitedPrincipal(attachedUser) ||
+                    GetImpersonationSession(attachedUser) !== null ||
+                    GetImpersonationSession(req.userPayload) !== null
+                ) {
+                    LogError(`[OAuth Callback] Authenticated principal mismatch or restricted session on callback for connection ${authState.connectionId}`);
+                    this.redirectToError(
+                        res,
+                        'forbidden',
+                        'Authorization principal verification failed',
+                        authState.frontendReturnUrl
+                    );
+                    return;
+                }
+            }
+
             // Get the actual user from cache
             const contextUser = UserCache.Users.find(u => UUIDsEqual(u.ID, authState.userId));
-            if (!contextUser) {
-                LogError(`[OAuth Callback] User ${authState.userId} not found in cache`);
+            if (!contextUser || IsScopeLimitedPrincipal(contextUser) || GetImpersonationSession(contextUser) !== null) {
+                LogError(`[OAuth Callback] Eligible user context not found for connection ${authState.connectionId}`);
                 this.redirectToError(res, 'server_error', 'User context not found', authState.frontendReturnUrl);
                 return;
             }
@@ -277,11 +369,11 @@ export class OAuthCallbackHandler {
                 return;
             }
 
-            // Exchange code for tokens
+            // Exchange code for tokens (atomically consumes Pending state inside OAuthManager)
             const result = await this.oauthManager.completeAuthorizationFlow(state, code, contextUser);
 
             if (result.success) {
-                LogStatus(`[OAuth Callback] Authorization completed for state ${state}`);
+                LogStatus(`[OAuth Callback] Authorization completed for connection ${authState.connectionId}`);
                 // Notify MCPClientManager that authorization has completed
                 MCPClientManager.Instance.notifyOAuthAuthorizationCompleted(authState.connectionId, {
                     stateParameter: state,
@@ -289,7 +381,7 @@ export class OAuthCallbackHandler {
                 });
                 this.redirectToSuccess(res, state, authState.connectionId, authState.frontendReturnUrl);
             } else {
-                LogError(`[OAuth Callback] Authorization failed: ${result.errorMessage}`);
+                LogError(`[OAuth Callback] Authorization failed for connection ${authState.connectionId}: ${result.errorCode ?? 'authorization_failed'}`);
                 this.redirectToError(
                     res,
                     result.errorCode ?? 'authorization_failed',
@@ -314,20 +406,28 @@ export class OAuthCallbackHandler {
      * @param res - Express response
      */
     private async getStatus(req: express.Request, res: express.Response): Promise<void> {
+        this.setApiSecurityHeaders(res);
         const stateParam = req.params.stateParameter;
         const stateParameter = Array.isArray(stateParam) ? stateParam[0] : stateParam || '';
-        const contextUser = req['mjUser'] as UserInfo;
-
+        const contextUser = this.requireFullUserSession(req, res);
         if (!contextUser) {
-            res.status(401).json({
+            return;
+        }
+
+        if (!stateParameter || stateParameter.length > MAX_STATE_PARAM_LENGTH) {
+            res.status(400).json({
                 success: false,
-                errorMessage: 'Authentication required'
+                errorCode: 'invalid_request',
+                errorMessage: 'Invalid state parameter'
             });
             return;
         }
 
         try {
-            const authState = await this.loadAuthorizationState(stateParameter, contextUser);
+            // Load with systemUser when available so System-only MJOAuthAuthorizationState still works,
+            // then strictly enforce ownership against contextUser.ID below.
+            const lookupUser = this.getSystemUser() ?? contextUser;
+            const authState = await this.loadAuthorizationState(stateParameter, lookupUser);
 
             if (!authState) {
                 res.status(404).json({
@@ -390,23 +490,21 @@ export class OAuthCallbackHandler {
     /**
      * Initiates a new OAuth authorization flow.
      *
-     * Authenticated endpoint for starting OAuth authorization.
+     * Authenticated endpoint for starting OAuth authorization. Stamps an `HttpOnly; SameSite=Lax`
+     * browser-binding cookie bound to `(stateParameter, userId, connectionId)` so the callback
+     * cannot be replayed into another user's browser session (F-11).
      *
      * @param req - Express request
      * @param res - Express response
      */
     private async initiateFlow(req: express.Request, res: express.Response): Promise<void> {
+        this.setApiSecurityHeaders(res);
         // Coerce request-body values to strings up front. A JSON body can carry arrays/objects, and
         // passing those downstream unvalidated turns a bad request into a confusing internal failure.
         const connectionId: string = typeof req.body?.connectionId === 'string' ? req.body.connectionId : '';
-        const { additionalScopes, frontendReturnUrl } = req.body;
-        const contextUser = req['mjUser'] as UserInfo;
-
+        const { additionalScopes, frontendReturnUrl } = req.body ?? {};
+        const contextUser = this.requireFullUserSession(req, res);
         if (!contextUser) {
-            res.status(401).json({
-                success: false,
-                errorMessage: 'Authentication required'
-            });
             return;
         }
 
@@ -476,16 +574,26 @@ export class OAuthCallbackHandler {
             }
 
             // Initiate the flow with optional frontend return URL
+            const allowedOrigins = this.collectEffectiveAllowedOrigins();
             const result = await this.oauthManager.initiateAuthorizationFlow(
                 connectionId,
                 config.serverId,
                 oauthConfig,
                 this.options.publicUrl,
                 contextUser,
-                frontendReturnUrl ? { frontendReturnUrl: String(frontendReturnUrl) } : undefined
+                frontendReturnUrl
+                    ? {
+                        frontendReturnUrl: String(frontendReturnUrl),
+                        allowedOrigins,
+                        allowAnyLoopbackOrigin: this.options.AllowAnyLoopbackOrigin === true,
+                    }
+                    : undefined
             );
 
-            if (result.success) {
+            if (result.success && result.stateParameter) {
+                // Bind this browser session to the newly minted OAuth state via HttpOnly; SameSite=Lax cookie
+                this.setBrowserBindingCookie(req, res, result.stateParameter, contextUser.ID, connectionId);
+
                 res.json({
                     success: true,
                     authorizationUrl: result.authorizationUrl,
@@ -513,25 +621,20 @@ export class OAuthCallbackHandler {
     }
 
     /**
-     * Exchanges an authorization code for tokens.
+     * Exchanges an authorization code for tokens (two-step authenticated completion endpoint).
      *
-     * This endpoint is used when the frontend handles the OAuth callback.
-     * The frontend receives the code and state from the OAuth provider redirect,
-     * then calls this authenticated endpoint to complete the token exchange.
+     * Exposed at both `POST /oauth/complete` and `POST /oauth/exchange`. Verifies the
+     * authenticated principal matches `authState.userId`, refuses scope-limited and impersonation
+     * sessions, and verifies the browser-binding cookie in constant time when present.
      *
      * @param req - Express request with { code, state } in body
      * @param res - Express response
      */
     private async handleExchange(req: express.Request, res: express.Response): Promise<void> {
-        const { code, state } = req.body;
-        const contextUser = req['mjUser'] as UserInfo;
-
+        this.setApiSecurityHeaders(res);
+        const { code, state } = req.body ?? {};
+        const contextUser = this.requireFullUserSession(req, res);
         if (!contextUser) {
-            res.status(401).json({
-                success: false,
-                errorCode: 'unauthorized',
-                errorMessage: 'Authentication required'
-            });
             return;
         }
 
@@ -544,7 +647,7 @@ export class OAuthCallbackHandler {
             return;
         }
 
-        if (!state || typeof state !== 'string') {
+        if (!state || typeof state !== 'string' || state.length > MAX_STATE_PARAM_LENGTH) {
             res.status(400).json({
                 success: false,
                 errorCode: 'invalid_request',
@@ -554,8 +657,9 @@ export class OAuthCallbackHandler {
         }
 
         try {
-            // Load the authorization state to verify user ownership
-            const authState = await this.loadAuthorizationState(state, contextUser);
+            // Load the authorization state to verify user ownership (supports System-only state entity)
+            const lookupUser = this.getSystemUser() ?? contextUser;
+            const authState = await this.loadAuthorizationState(state, lookupUser);
 
             if (!authState) {
                 res.status(404).json({
@@ -568,7 +672,7 @@ export class OAuthCallbackHandler {
 
             // Verify the authenticated user owns this authorization state
             if (!UUIDsEqual(authState.userId, contextUser.ID)) {
-                LogError(`[OAuth Exchange] User ${contextUser.ID} attempted to exchange code for state owned by ${authState.userId}`);
+                LogError(`[OAuth Exchange] Principal mismatch on state completion for connection ${authState.connectionId}`);
                 res.status(403).json({
                     success: false,
                     errorCode: 'forbidden',
@@ -577,7 +681,22 @@ export class OAuthCallbackHandler {
                 return;
             }
 
-            // Exchange code for tokens using OAuthManager
+            // If a browser-binding cookie is present on this browser, verify it in constant time and clear it.
+            const cookieValue = this.readCookieValue(req, MCP_OAUTH_BINDING_COOKIE_NAME);
+            if (cookieValue !== null) {
+                this.clearBrowserBindingCookie(req, res);
+                if (!this.verifyBrowserBindingToken(cookieValue, state, contextUser.ID, authState.connectionId)) {
+                    LogError(`[OAuth Exchange] Browser-binding cookie mismatch for connection ${authState.connectionId}`);
+                    res.status(403).json({
+                        success: false,
+                        errorCode: 'browser_binding_mismatch',
+                        errorMessage: 'OAuth browser session verification failed'
+                    });
+                    return;
+                }
+            }
+
+            // Exchange code for tokens using OAuthManager (atomically consumes Pending state)
             const result = await this.oauthManager.completeAuthorizationFlow(state, code, contextUser);
 
             if (result.success) {
@@ -594,7 +713,7 @@ export class OAuthCallbackHandler {
                     connectionId: authState.connectionId
                 });
             } else {
-                LogError(`[OAuth Exchange] Token exchange failed: ${result.errorMessage}`);
+                LogError(`[OAuth Exchange] Token exchange failed for connection ${authState.connectionId}: ${result.errorCode ?? 'exchange_failed'}`);
                 res.status(400).json({
                     success: false,
                     errorCode: result.errorCode ?? 'exchange_failed',
@@ -611,6 +730,179 @@ export class OAuthCallbackHandler {
                 errorMessage: 'An unexpected error occurred during token exchange'
             });
         }
+    }
+
+    // ========================================
+    // Security & Cookie Binding Helpers
+    // ========================================
+
+    /**
+     * Requires an authenticated, non-scope-limited, non-impersonated user session.
+     * Mirrors `requireFullUserSession` in Connected Accounts OAuth routes.
+     */
+    private requireFullUserSession(req: express.Request, res: express.Response): UserInfo | null {
+        const contextUser = req['mjUser'] as UserInfo | undefined;
+        if (!contextUser || !contextUser.ID?.trim()) {
+            res.status(401).json({
+                success: false,
+                errorCode: 'unauthorized',
+                errorMessage: 'Authentication required'
+            });
+            return null;
+        }
+        if (
+            IsScopeLimitedPrincipal(contextUser) ||
+            GetImpersonationSession(contextUser) !== null ||
+            GetImpersonationSession(req.userPayload) !== null
+        ) {
+            res.status(403).json({
+                success: false,
+                errorCode: 'forbidden',
+                errorMessage: 'MCP OAuth operations are not permitted for scope-limited or impersonated sessions'
+            });
+            return null;
+        }
+        return contextUser;
+    }
+
+    /** Computes the HKDF/HMAC-SHA256 browser-binding cookie token for a specific MCP OAuth state. */
+    private computeBrowserBindingToken(stateParameter: string, userId: string, connectionId: string): string {
+        const masterKey = ResolveStateHmacSecret(this.options.StateHmacSecret, this.options.publicUrl);
+        const derivedKey = Buffer.from(
+            crypto.hkdfSync('sha256', masterKey, Buffer.alloc(0), MCP_COOKIE_BINDING_HKDF_INFO, DERIVED_KEY_BYTE_LENGTH)
+        );
+        const bindingInput = `${stateParameter}|${userId.trim().toLowerCase()}|${connectionId.trim().toLowerCase()}`;
+        return crypto.createHmac('sha256', derivedKey).update(bindingInput, 'utf8').digest('base64url');
+    }
+
+    /** Constant-time verification of the browser-binding cookie value against the expected HMAC token. */
+    private verifyBrowserBindingToken(
+        cookieValue: string | null | undefined,
+        stateParameter: string,
+        userId: string,
+        connectionId: string
+    ): boolean {
+        const trimmed = cookieValue?.trim() ?? '';
+        if (!trimmed) {
+            return false;
+        }
+        const expected = this.computeBrowserBindingToken(stateParameter, userId, connectionId);
+        const actualBuf = Buffer.from(trimmed, 'utf8');
+        const expectedBuf = Buffer.from(expected, 'utf8');
+        return actualBuf.length === expectedBuf.length && crypto.timingSafeEqual(actualBuf, expectedBuf);
+    }
+
+    /** Reads a single cookie value from the HTTP Cookie header without external middleware. */
+    private readCookieValue(req: express.Request, cookieName: string): string | null {
+        const raw = req.headers?.['cookie'];
+        if (typeof raw !== 'string' || !raw.trim()) {
+            return null;
+        }
+        for (const segment of raw.split(';')) {
+            const eqIdx = segment.indexOf('=');
+            if (eqIdx <= 0) {
+                continue;
+            }
+            const name = segment.slice(0, eqIdx).trim();
+            if (name !== cookieName) {
+                continue;
+            }
+            const rawVal = segment.slice(eqIdx + 1).trim();
+            try {
+                return decodeURIComponent(rawVal);
+            } catch {
+                return rawVal;
+            }
+        }
+        return null;
+    }
+
+    private shouldSetSecureCookie(req: express.Request): boolean {
+        if (req.secure || process.env['NODE_ENV'] === 'production') {
+            return true;
+        }
+        const forwardedProto = typeof req.get === 'function'
+            ? req.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase()
+            : undefined;
+        if (forwardedProto === 'https') {
+            return true;
+        }
+        if (this.options.publicUrl) {
+            try {
+                if (new URL(this.options.publicUrl).protocol === 'https:') {
+                    return true;
+                }
+            } catch {
+                // Ignore unparseable publicUrl
+            }
+        }
+        return false;
+    }
+
+    private formatBindingCookie(value: string, maxAgeSeconds: number, secure: boolean): string {
+        const parts = [
+            `${MCP_OAUTH_BINDING_COOKIE_NAME}=${encodeURIComponent(value)}`,
+            'Path=/',
+            `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
+            'HttpOnly',
+            'SameSite=Lax',
+        ];
+        if (secure) {
+            parts.push('Secure');
+        }
+        return parts.join('; ');
+    }
+
+    private appendSetCookieHeader(res: express.Response, cookieValue: string): void {
+        if (typeof res.append === 'function') {
+            res.append('Set-Cookie', cookieValue);
+        } else if (typeof res.setHeader === 'function') {
+            res.setHeader('Set-Cookie', cookieValue);
+        }
+    }
+
+    private setBrowserBindingCookie(
+        req: express.Request,
+        res: express.Response,
+        stateParameter: string,
+        userId: string,
+        connectionId: string
+    ): void {
+        const token = this.computeBrowserBindingToken(stateParameter, userId, connectionId);
+        const cookie = this.formatBindingCookie(token, MCP_OAUTH_COOKIE_MAX_AGE_SECONDS, this.shouldSetSecureCookie(req));
+        this.appendSetCookieHeader(res, cookie);
+    }
+
+    private clearBrowserBindingCookie(req: express.Request, res: express.Response): void {
+        const cookie = this.formatBindingCookie('', 0, this.shouldSetSecureCookie(req));
+        this.appendSetCookieHeader(res, cookie);
+    }
+
+    private setApiSecurityHeaders(res: express.Response): void {
+        if (typeof res.setHeader !== 'function') {
+            return;
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Referrer-Policy', 'no-referrer');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('X-Frame-Options', 'DENY');
+    }
+
+    private setHtmlSecurityHeaders(res: express.Response, nonce: string): void {
+        if (typeof res.setHeader !== 'function') {
+            return;
+        }
+        this.setApiSecurityHeaders(res);
+        res.setHeader(
+            'Content-Security-Policy',
+            [
+                "default-src 'none'",
+                `style-src 'nonce-${nonce}'`,
+                "frame-ancestors 'none'",
+                "base-uri 'none'",
+                "form-action 'none'",
+            ].join('; ')
+        );
     }
 
     // ========================================
@@ -674,7 +966,7 @@ export class OAuthCallbackHandler {
                 FrontendReturnURL: string | null;
             }>({
                 EntityName: ENTITY_OAUTH_AUTHORIZATION_STATES,
-                ExtraFilter: `StateParameter='${stateParameter.replace(/'/g, "''")}'`,
+                ExtraFilter: `StateParameter='${EscapeSQLString(stateParameter)}'`,
                 Fields: ['MCPServerConnectionID', 'UserID', 'Status', 'ErrorCode', 'ErrorDescription', 'ExpiresAt', 'CompletedAt', 'FrontendReturnURL'],
                 ResultType: 'simple'
             }, contextUser);
@@ -773,25 +1065,74 @@ export class OAuthCallbackHandler {
     }
 
     /**
-     * Validates that a caller-supplied frontend return URL points at an allowed origin, so the
-     * OAuth callback cannot be turned into an open redirect from the trusted MJAPI origin.
-     *
-     * Allowed when: the allowlist is "allow all" (`['*']`, the backward-compatible default),
-     * the URL's origin is in `options.allowedFrontendOrigins`, or it matches the origin of a
-     * built-in success/error redirect URL. Anything else is rejected and the caller falls back to
-     * the default redirect page.
+     * Collects non-wildcard explicit origins (configured `allowedFrontendOrigins` plus built-in redirect origins).
+     */
+    private collectEffectiveAllowedOrigins(): string[] {
+        const origins: string[] = [];
+        const configured = Array.isArray(this.options.allowedFrontendOrigins)
+            ? this.options.allowedFrontendOrigins
+            : [];
+        for (const entry of configured) {
+            const cleaned = typeof entry === 'string' ? entry.trim() : '';
+            if (cleaned && cleaned !== '*') {
+                origins.push(cleaned);
+            }
+        }
+        for (const builtIn of [this.options.successRedirectUrl, this.options.errorRedirectUrl, this.options.publicUrl]) {
+            if (!builtIn) continue;
+            try {
+                origins.push(new URL(builtIn).origin);
+            } catch {
+                // Ignore unparseable built-in URL
+            }
+        }
+        return origins;
+    }
+
+    /**
+     * Strictly validates that a caller-supplied frontend return URL uses `http:` or `https:` with no
+     * embedded credentials and matches an explicit allowlisted origin or built-in MJAPI redirect origin.
+     * NEVER treats `'*'` as permitting arbitrary origins and NEVER allows `javascript:` or other non-HTTP(S) schemes.
      */
     private isFrontendReturnUrlAllowed(url: URL): boolean {
-        const allowed = this.options.allowedFrontendOrigins;
-        if (allowed.includes('*')) {
+        if (
+            (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+            url.username !== '' ||
+            url.password !== ''
+        ) {
+            return false;
+        }
+        const normalizedOrigin = url.origin.toLowerCase();
+        if (
+            this.options.AllowAnyLoopbackOrigin === true &&
+            url.protocol === 'http:' &&
+            LOOPBACK_HOSTS.has(url.hostname.toLowerCase())
+        ) {
             return true;
         }
-        if (allowed.includes(url.origin)) {
-            return true;
+        const allowed = Array.isArray(this.options.allowedFrontendOrigins)
+            ? this.options.allowedFrontendOrigins
+            : [];
+        for (const entry of allowed) {
+            const cleaned = typeof entry === 'string' ? entry.trim() : '';
+            if (!cleaned || cleaned === '*') {
+                continue;
+            }
+            try {
+                const parsedAllowed = new URL(cleaned);
+                if (
+                    (parsedAllowed.protocol === 'http:' || parsedAllowed.protocol === 'https:') &&
+                    parsedAllowed.origin.toLowerCase() === normalizedOrigin
+                ) {
+                    return true;
+                }
+            } catch {
+                // Ignore unparseable allowlist entry
+            }
         }
         for (const builtIn of [this.options.successRedirectUrl, this.options.errorRedirectUrl]) {
             try {
-                if (builtIn && new URL(builtIn).origin === url.origin) {
+                if (builtIn && new URL(builtIn).origin.toLowerCase() === normalizedOrigin) {
                     return true;
                 }
             } catch {
@@ -811,11 +1152,11 @@ export class OAuthCallbackHandler {
         try {
             url = new URL(frontendReturnUrl);
         } catch {
-            LogError(`[OAuth Callback] Invalid frontend return URL '${frontendReturnUrl}', falling back to default`);
+            LogError(`[OAuth Callback] Invalid frontend return URL, falling back to default`);
             return null;
         }
         if (!this.isFrontendReturnUrlAllowed(url)) {
-            LogError(`[OAuth Callback] frontend return URL '${frontendReturnUrl}' origin not allowed, falling back to default`);
+            LogError(`[OAuth Callback] frontend return URL origin '${url.origin}' not allowed, falling back to default`);
             return null;
         }
         return url;
@@ -849,7 +1190,8 @@ export class OAuthCallbackHandler {
             url.searchParams.set('oauth', 'success');
             url.searchParams.set('state', state);
             url.searchParams.set('connectionId', connectionId);
-            LogStatus(`[OAuth Callback] Redirecting to frontend URL: ${url.toString()}`);
+            // SECURITY: log only redacted origin+pathname, never the query string carrying state.
+            LogStatus(`[OAuth Callback] Redirecting to frontend URL: ${RedactOAuthUrlForLog(url.toString())}`);
             res.redirect(302, url.toString());
             return;
         }
@@ -873,7 +1215,7 @@ export class OAuthCallbackHandler {
             url.searchParams.set('oauth', 'error');
             url.searchParams.set('error', errorCode);
             url.searchParams.set('error_description', errorMessage);
-            LogStatus(`[OAuth Callback] Redirecting to frontend URL with error: ${url.toString()}`);
+            LogStatus(`[OAuth Callback] Redirecting to frontend URL with error: ${RedactOAuthUrlForLog(url.toString())}`);
             res.redirect(302, url.toString());
             return;
         }

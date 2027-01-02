@@ -37,6 +37,7 @@ import { BaseAgentType } from '../../agent-types/base-agent-type';
 import type { AgentRunContext } from '../AgentRunContext';
 import { ApplyCapabilityEnvelopeTaint, IsCleanContextEnvelope, LoadConversationCapabilityEnvelopeRaw, ResolveAndApplyCapabilityEnvelope } from '../AgentCapabilityEnvelopeHelper';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
+import { GetElevatedFromPrincipal } from '../ElevatedGuestPrincipal';
 import { IsUntrustedExternalSenderRun } from '../actions/AgentActionPolicyHelper';
 import { HydratePromptRunSummaries } from './promptRunSummaryHydration';
 import { GetProviderScopedAgentTypes, GetProviderScopedAIEngine, IsEngineBoundToProvider, ResolveProviderScopedEffectiveAgentProperties } from '../../learning/CanonLearningPromptUtils';
@@ -495,7 +496,11 @@ export class AgentRunInitializationHelper {
         }
         agentRun.Status = 'Running';
         agentRun.StartedAt = new Date();
-        agentRun.UserID = params.userId || params.contextUser?.ID || null;
+        // M7: For elevated widget/anonymous guest runs, attribute the run to the guest principal
+        // (ElevatedFrom / clientToolOwnerUser) rather than ambient systemUser so Memory Manager
+        // never attributes guest PII to System-owned notes.
+        const elevatedGuest = GetElevatedFromPrincipal(params);
+        agentRun.UserID = params.userId || elevatedGuest?.ID || params.contextUser?.ID || null;
         agentRun.CompanyID = params.companyId || null;
 
         const effectiveInitProps = SafeResolveEffectiveAgentProperties(

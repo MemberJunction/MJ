@@ -1,0 +1,46 @@
+[
+  {
+    "fields": {
+      "Name": "UI: Own Agent Channel Policy Rules",
+      "Description": "Restricts MJ: AI Agent Channel Policy Rules strictly to policy rules belonging to the calling user's own AI Agent User Policy.",
+      "FilterText": "EXISTS (SELECT 1 FROM [__mj].[AIAgentUserPolicyCommunicationChannel] [ch] INNER JOIN [__mj].[AIAgentUserPolicy] [p] ON [p].[ID] = [ch].[AgentUserPolicyID] WHERE [ch].[ID] = [AgentUserPolicyCommunicationChannelID] AND [p].[UserID] = '{{UserID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"AIAgentUserPolicyCommunicationChannel\\\" ch INNER JOIN \\\"__mj\\\".\\\"AIAgentUserPolicy\\\" p ON p.\\\"ID\\\" = ch.\\\"AgentUserPolicyID\\\" WHERE ch.\\\"ID\\\" = \\\"AgentUserPolicyCommunicationChannelID\\\" AND p.\\\"UserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "182F0828-4D2B-4361-8625-AA8772895B60"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own Agent Session Bridges",
+      "Description": "Restricts MJ: AI Agent Session Bridges strictly to bridges attached to an AI Agent Session owned by the calling user.",
+      "FilterText": "EXISTS (SELECT 1 FROM [__mj].[AIAgentSession] [s] WHERE [s].[ID] = [AgentSessionID] AND [s].[UserID] = '{{UserID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"AIAgentSession\\\" s WHERE s.\\\"ID\\\" = \\\"AgentSessionID\\\" AND s.\\\"UserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "EA73F6E6-1BB8-4133-A62E-FA55EFF4294D"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own Calendar Availability Accounts",
+      "Description": "Restricts Calendar Availability Accounts and Projections strictly to rows owned by the calling user.",
+      "FilterText": "[OwnerUserID] = '{{UserID}}'",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"OwnerUserID\\\" = '{{UserID}}'\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "D7D5D8DF-4D64-4F6D-8326-CE6105FA72A2"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Accessible Resource Permissions",
+      "Description": "Restricts MJ: Resource Permissions reads to rows targeting the caller or their roles, rows shared by the caller, or rows for Conversations/Projects owned by the caller.",
+      "FilterText": "([UserID] = '{{UserID}}' OR [SharedByUserID] = '{{UserID}}' OR ([Type] = N'Role' AND [RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = '{{UserID}}')) OR ([ResourceTypeID] = '81D4BC3D-9FEB-EF11-B01A-286B35C04427' AND EXISTS (SELECT 1 FROM [__mj].[Conversation] [c] WHERE LOWER(CAST([c].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [c].[UserID] = '{{UserID}}')) OR ([ResourceTypeID] = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355' AND EXISTS (SELECT 1 FROM [__mj].[Project] [p] WHERE LOWER(CAST([p].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [p].[OwnerUserID] = '{{UserID}}')))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"UserID\\\" = '{{UserID}}' OR \\\"SharedByUserID\\\" = '{{UserID}}' OR (\\\"Type\\\" = 'Role' AND \\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}')) OR (\\\"ResourceTypeID\\\" = '81D4BC3D-9FEB-EF11-B01A-286B35C04427' AND EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE LOWER(c.\\\"ID\\\"::text) = LOWER(\\\"ResourceRecordID\\\") AND c.\\\"UserID\\\" = '{{UserID}}')) OR (\\\"ResourceTypeID\\\" = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355' AND EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"Project\\\" p WHERE LOWER(p.\\\"ID\\\"::text) = LOWER(\\\"ResourceRecordID\\\") AND p.\\\"OwnerUserID\\\" = '{{UserID}}')))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "984D4A9B-4A61-44D9-A45B-B32B7E8BFD9A"
+    }
+  }
+]

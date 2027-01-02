@@ -19,7 +19,12 @@ import {
 } from '@memberjunction/core';
 import { RemoteOperationEngineBase } from '@memberjunction/core-entities';
 import { DispatchRemoteOperationInProcess, RemoteOperationGovernanceRegistry, type RemoteOpScopeAuthorizer, type RemoteOpScopeAuthorizerParams } from '@memberjunction/core';
-import { ExecuteRemoteOperationResolver, ExecuteRemoteOperationInput } from '../resolvers/ExecuteRemoteOperationResolver.js';
+import {
+    ExecuteRemoteOperationResolver,
+    ExecuteRemoteOperationInput,
+    RemoteOperationProgressFilter,
+    type RemoteOperationProgressTopicPayload,
+} from '../resolvers/ExecuteRemoteOperationResolver.js';
 import { InstallRemoteOperationServerGovernance } from '../operations/RemoteOperationServerGovernance.js';
 import type { AppContext } from '../types.js';
 
@@ -320,5 +325,60 @@ describe('ExecuteRemoteOperationResolver', () => {
         expect(emptyScopeRes.success).toBe(false);
         expect(emptyScopeRes.resultCode).toBe('INVALID_INPUT');
         expect(scopeAuthorizerMock).not.toHaveBeenCalled();
+    });
+
+    it('F-12: RemoteOperationProgressFilter isolates named users and anonymous magic-link guests sharing SHARED_ANONYMOUS_USER_ID, and strips OwnerKey', () => {
+        const ALICE_ID = '11111111-1111-4111-8111-111111111111';
+        const BOB_ID = '22222222-2222-4222-8222-222222222222';
+        const SHARED_ANON_ID = '33333333-3333-4333-8333-333333333333';
+
+        const alice = { ID: ALICE_ID, Email: 'alice@example.com' } as UserInfo;
+        const bob = { ID: BOB_ID, Email: 'bob@example.com' } as UserInfo;
+        const guestA = {
+            ID: SHARED_ANON_ID,
+            Email: 'guest@magic-link.local',
+            IsMagicLinkAnonymous: true,
+            MagicLinkScope: { ResourceID: 'artifact-A' },
+        } as unknown as UserInfo;
+        const guestB = {
+            ID: SHARED_ANON_ID,
+            Email: 'guest@magic-link.local',
+            IsMagicLinkAnonymous: true,
+            MagicLinkScope: { ResourceID: 'artifact-B' },
+        } as unknown as UserInfo;
+        const guestUnscoped = {
+            ID: SHARED_ANON_ID,
+            Email: 'guest@magic-link.local',
+            IsMagicLinkAnonymous: true,
+        } as unknown as UserInfo;
+
+        const ctxFor = (u: UserInfo | undefined): AppContext => ({
+            userPayload: u ? { email: u.Email, userRecord: u } : undefined,
+        } as unknown as AppContext);
+
+        // Named user isolation
+        const namedPayload: RemoteOperationProgressTopicPayload = {
+            ChannelId: 'chan-1',
+            ProgressJSON: '{"percent":50}',
+            OwnerKey: ALICE_ID,
+        };
+        expect(RemoteOperationProgressFilter({ payload: namedPayload, args: { channelId: 'chan-1' }, context: ctxFor(alice) })).toBe(true);
+        expect(RemoteOperationProgressFilter({ payload: namedPayload, args: { channelId: 'chan-1' }, context: ctxFor(bob) })).toBe(false);
+        expect(RemoteOperationProgressFilter({ payload: namedPayload, args: { channelId: 'chan-2' }, context: ctxFor(alice) })).toBe(false);
+
+        // Anonymous magic-link guest isolation despite identical SHARED_ANONYMOUS_USER_ID
+        const anonPayload: RemoteOperationProgressTopicPayload = {
+            ChannelId: 'chan-anon',
+            ProgressJSON: '{"percent":75}',
+            OwnerKey: `${SHARED_ANON_ID.toLowerCase()}|artifact-A`,
+        };
+        expect(RemoteOperationProgressFilter({ payload: anonPayload, args: { channelId: 'chan-anon' }, context: ctxFor(guestA) })).toBe(true);
+        expect(RemoteOperationProgressFilter({ payload: anonPayload, args: { channelId: 'chan-anon' }, context: ctxFor(guestB) })).toBe(false);
+        expect(RemoteOperationProgressFilter({ payload: anonPayload, args: { channelId: 'chan-anon' }, context: ctxFor(guestUnscoped) })).toBe(false);
+
+        // Strips OwnerKey on GraphQL projection
+        const projected = new ExecuteRemoteOperationResolver().RemoteOperationProgress(anonPayload, 'chan-anon');
+        expect('OwnerKey' in projected).toBe(false);
+        expect(projected).toEqual({ ChannelId: 'chan-anon', ProgressJSON: '{"percent":75}' });
     });
 });

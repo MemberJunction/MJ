@@ -4,9 +4,11 @@ import {
     RedactRemoteOperationErrorMessage,
     type RemoteOpInvokeMode,
     type RemoteOpProgress,
+    type UserInfo,
 } from '@memberjunction/core';
 import { LoadExternalPortalRemoteOperations } from '@memberjunction/core-entities-server';
 import { ResolverBase } from '../generic/ResolverBase.js';
+import { StatusUpdateOwnerID, StatusUpdateOwnerKey } from '../generic/PushStatusResolver.js';
 import { AppContext } from '../types.js';
 import { GetReadWriteProvider } from '../util.js';
 import { RefuseImpersonationSessions } from '../auth/scopeLimitedAccess.js';
@@ -84,9 +86,41 @@ export class RemoteOperationProgressNotification {
     ProgressJSON!: string;
 }
 
-/** Internal PubSub envelope carrying the caller who initiated the operation so subscriptions cannot cross-read. */
-interface RemoteOperationProgressTopicPayload extends RemoteOperationProgressNotification {
-    OwnerUserId: string;
+/**
+ * Internal PubSub envelope carrying the caller's principal owner key so subscriptions cannot cross-read.
+ * Uses {@link StatusUpdateOwnerKey} so anonymous magic-link guests sharing `SHARED_ANONYMOUS_USER_ID`
+ * are isolated by their per-session scope identity (`<userId>|<scopeIdentity>`).
+ */
+export interface RemoteOperationProgressTopicPayload extends RemoteOperationProgressNotification {
+    OwnerKey: string;
+}
+
+/**
+ * Fail-closed subscription filter for `RemoteOperationProgress` (F-12).
+ * Matches `ChannelId` AND binds delivery to {@link StatusUpdateOwnerKey} so both named users and
+ * anonymous magic-link guests sharing `SHARED_ANONYMOUS_USER_ID` are strictly isolated.
+ */
+export function RemoteOperationProgressFilter({
+    payload,
+    args,
+    context,
+}: {
+    payload: RemoteOperationProgressTopicPayload;
+    args: { channelId: string };
+    context?: AppContext;
+}): boolean {
+    if (!payload?.ChannelId || !args?.channelId || payload.ChannelId !== args.channelId) {
+        return false;
+    }
+    const subscriberUser = context?.userPayload?.userRecord as UserInfo | undefined;
+    const subscriberKey = StatusUpdateOwnerKey(subscriberUser);
+    if (!subscriberKey || !payload.OwnerKey) {
+        return false; // fail closed — missing principal key on either side never delivers
+    }
+    // Anonymous owner keys include case-significant scope/visitor identity, so compare exactly.
+    return subscriberUser?.IsMagicLinkAnonymous
+        ? payload.OwnerKey === subscriberKey
+        : UUIDsEqual(payload.OwnerKey, subscriberKey);
 }
 
 /** Result of the generic Remote Operation transport mutation. */
@@ -152,11 +186,15 @@ export class ExecuteRemoteOperationResolver extends ResolverBase {
 
             // Attached over-the-wire (RO-3): forward each emitted RemoteOpProgress to the progress channel so a
             // remote caller's onProgress fires live. No-op when the caller didn't open a channel (sync calls).
+            const progressOwnerKey = StatusUpdateOwnerID(ctx.userPayload) || StatusUpdateOwnerKey(user);
             const onProgress = input.progressChannelId
                 ? (p: RemoteOpProgress) => {
+                      if (!progressOwnerKey) {
+                          return; // fail closed: an anonymous session without scope identity cannot publish progress
+                      }
                       const envelope: RemoteOperationProgressTopicPayload = {
                           ChannelId: input.progressChannelId!,
-                          OwnerUserId: user.ID,
+                          OwnerKey: progressOwnerKey,
                           ProgressJSON: JSON.stringify(p),
                       };
                       void pubSub.publish(REMOTE_OP_PROGRESS_TOPIC, envelope);
@@ -210,27 +248,17 @@ export class ExecuteRemoteOperationResolver extends ResolverBase {
      */
     @Subscription(() => RemoteOperationProgressNotification, {
         topics: REMOTE_OP_PROGRESS_TOPIC,
-        filter: ({
-            payload,
-            args,
-            context,
-        }: {
-            payload: RemoteOperationProgressTopicPayload;
-            args: { channelId: string };
-            context?: AppContext;
-        }) => {
-            if (payload.ChannelId !== args.channelId) {
-                return false;
-            }
-            const subscriberUserId = context?.userPayload?.userRecord?.ID;
-            return Boolean(subscriberUserId && payload.OwnerUserId && UUIDsEqual(payload.OwnerUserId, subscriberUserId));
-        },
+        filter: RemoteOperationProgressFilter,
     })
     RemoteOperationProgress(
-        @Root() notification: RemoteOperationProgressNotification,
+        @Root() notification: RemoteOperationProgressTopicPayload,
         @Arg('channelId', () => ID) _channelId: string,
     ): RemoteOperationProgressNotification {
-        return notification;
+        // Explicitly project public GraphQL fields so internal OwnerKey is never leaked
+        return {
+            ChannelId: notification.ChannelId,
+            ProgressJSON: notification.ProgressJSON,
+        };
     }
 }
 

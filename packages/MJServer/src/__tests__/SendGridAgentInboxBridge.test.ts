@@ -144,6 +144,25 @@ function createStatefulAgentInboxProvider(options: {
     GetEntityObject: vi.fn(async (entityName: string) => makeEntity(entityName)),
     RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
       const filter = params.ExtraFilter ?? '';
+      if (params.EntityName === 'MJ: AI Agents') {
+        if (!account || !account.AgentID) return { Success: true, Results: [] };
+        const emailMatch = /LOWER\(EmailAddress\)\s*=\s*'([^']*)'/i.exec(filter);
+        if (emailMatch && emailMatch[1].toLowerCase() !== (account.AddressOrHandle ?? '').toLowerCase()) {
+          return { Success: true, Results: [] };
+        }
+        return {
+          Success: true,
+          Results: [
+            {
+              ID: account.AgentID,
+              Name: 'Pepper',
+              EmailAddress: account.AddressOrHandle,
+              OwnerUserID: account.OwnerUserID,
+              Status: 'Active',
+            },
+          ],
+        };
+      }
       if (params.EntityName === 'MJ: Inbox Channel Types') {
         if (options.failChannelTypeQuery) {
           return { Success: false, Results: [], ErrorMessage: 'DB connection lost' };

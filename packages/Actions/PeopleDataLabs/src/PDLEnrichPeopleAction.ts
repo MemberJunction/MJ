@@ -48,7 +48,7 @@ export class PDLEnrichPeopleAction extends BaseAction {
     private async resolveClient(params: RunActionParams): Promise<{ client: PDLPersonClient; key: ResolvedPDLKey } | { error: ActionResultSimple }> {
         let key: ResolvedPDLKey | null;
         try {
-            key = await ResolvePDLAPIKey(GetParam(params, 'CompanyID'), params.ContextUser);
+            key = await ResolvePDLAPIKey(GetParam(params, 'CompanyID'), params.ContextUser, params.Provider);
         } catch (error) {
             // A credential that exists but is malformed: say so, never fall back to another company's key.
             return { error: Fail('CONFIGURATION_ERROR', error instanceof Error ? error.message : String(error)) };

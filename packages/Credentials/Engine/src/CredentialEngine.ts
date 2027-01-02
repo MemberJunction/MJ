@@ -4,6 +4,8 @@ import {
     EntityInfo,
     EntityPermissionType,
     IMetadataProvider,
+    IsAnonymousPrincipal,
+    IsOwnerOrSystemUser,
     LogError,
     LogStatus,
     Metadata,
@@ -33,11 +35,14 @@ import {
     StoreUserDelegatedCredentialOptions
 } from "./types";
 import {
+    CredentialAccessDeniedError,
     CredentialExpirationConfig,
     CredentialExpirationEvaluation,
     CredentialExpiredError,
+    CredentialInactiveError,
     CredentialNotFoundError,
     CredentialOwnerMismatchError,
+    CredentialTypeMismatchError,
     CredentialValuesUnreadableError,
     DEFAULT_EXPIRATION_CONFIG,
     EvaluateExpiration
@@ -401,6 +406,18 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
             else {
                 credential = this.resolveCredential(credentialName, options);
                 if (credential) {
+                    // Active status is checked centrally BEFORE decrypting/parsing Values so
+                    // deactivated credentials cannot be used via by-ID or by-name lookups.
+                    if (credential.IsActive === false && options.allowInactive !== true) {
+                        throw new CredentialInactiveError(credential.Name, credential.ID);
+                    }
+
+                    // Enforce expected credential type(s) before parsing secret Values.
+                    this.assertExpectedCredentialType(credential, options);
+
+                    // Enforce caller authorization & delegated-credential ownership before parsing Values.
+                    this.assertCallerAuthorized(credential, options);
+
                     // Expiry is checked before the values are read, so a blocked
                     // credential is never decrypted and never reaches the caller.
                     expiration = this.GetExpirationStatus(credential, options.expirationPolicy);
@@ -416,17 +433,8 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
 
                     // Values field is already decrypted by BaseEntity via field-level encryption
                     const parsedValues = this.parseCredentialValues(credential);
-                    // Enforce strict OwnerUserID isolation for user-delegated (3LO) credentials
-                    if (parsedValues.ownerUserId) {
-                        const requestingUserId = options.contextUser?.ID ?? null;
-                        if (!requestingUserId || !UUIDsEqual(parsedValues.ownerUserId, requestingUserId)) {
-                            throw new CredentialOwnerMismatchError(
-                                credential.Name,
-                                parsedValues.ownerUserId,
-                                requestingUserId
-                            );
-                        }
-                    }
+                    // Enforce strict OwnerUserID isolation for user-delegated (3LO) or owner-bound credentials
+                    this.assertOwnerUserMatch(credential, parsedValues, options.contextUser);
                     values = parsedValues as T;
                     source = 'database';
                 } else {
@@ -965,19 +973,177 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
             return this.findCredentialById(options.credentialId) || null;
         }
 
-        // Try by name (using the main credentialName param or the override)
-        const nameToFind = options.credentialName || credentialName;
-        const cred = this._credentials.find(c =>
-            c.Name.trim().toLowerCase() === nameToFind.trim().toLowerCase() &&
-            c.IsActive
+        // Try by name (using the main credentialName param or the override).
+        // Prefer an active credential when multiple rows share a name; fall back to an
+        // inactive match so GetCredential raises CredentialInactiveError (or resolves when allowInactive: true).
+        const nameToFind = (options.credentialName || credentialName).trim().toLowerCase();
+        const activeCred = this._credentials.find(c =>
+            c.Name.trim().toLowerCase() === nameToFind &&
+            c.IsActive !== false
         );
+        if (activeCred) {
+            return activeCred;
+        }
 
-        if (cred) {
-            return cred;
+        const inactiveCred = this._credentials.find(c =>
+            c.Name.trim().toLowerCase() === nameToFind
+        );
+        if (inactiveCred) {
+            return inactiveCred;
         }
 
         // No match found
         return null;
+    }
+
+    /**
+     * Validates `options.expectedCredentialType` / `options.expectedCredentialTypes` before
+     * any credential values are decrypted or parsed.
+     */
+    private assertExpectedCredentialType(
+        credential: MJCredentialEntity,
+        options: CredentialResolutionOptions
+    ): void {
+        const expected: string[] = [];
+        if (options.expectedCredentialType?.trim()) {
+            expected.push(options.expectedCredentialType.trim());
+        }
+        if (options.expectedCredentialTypes?.length) {
+            for (const entry of options.expectedCredentialTypes) {
+                const trimmed = entry?.trim();
+                if (trimmed) {
+                    expected.push(trimmed);
+                }
+            }
+        }
+        if (expected.length === 0) {
+            return;
+        }
+
+        const credType = this._credentialTypes.find(t => UUIDsEqual(t.ID, credential.CredentialTypeID));
+        const actualTypeName = credType?.Name?.trim() || credential.CredentialType?.trim() || null;
+        const actualTypeLower = actualTypeName?.toLowerCase() ?? '';
+        const matched = expected.some(entry =>
+            UUIDsEqual(credential.CredentialTypeID, entry) ||
+            (actualTypeLower.length > 0 && actualTypeLower === entry.toLowerCase())
+        );
+        if (!matched) {
+            throw new CredentialTypeMismatchError(credential.Name, actualTypeName, expected, credential.ID);
+        }
+    }
+
+    /**
+     * Enforces caller authorization before parsing `Values`:
+     * - Always validates user-delegated (`UserOAuth3LO:*`) ownership and blocks impersonation/anonymous principals.
+     * - When `options.requireCallerAuthorization` is true, requires a non-anonymous, non-impersonated
+     *   caller who is a System/Owner principal, owns the 3LO credential, or holds `Read` permission
+     *   on `MJ: Credentials`.
+     */
+    private assertCallerAuthorized(
+        credential: MJCredentialEntity,
+        options: CredentialResolutionOptions
+    ): void {
+        const contextUser = options.contextUser;
+        const isDelegated = this.isUserDelegatedCredential(credential);
+
+        if (isDelegated) {
+            const embeddedOwner = this.extractDelegatedOwnerUserId(credential.Name);
+            if (!contextUser?.ID || IsAnonymousPrincipal(contextUser) || Boolean(contextUser.ImpersonationContext)) {
+                throw new CredentialOwnerMismatchError(
+                    credential.Name,
+                    embeddedOwner ?? 'unknown',
+                    contextUser?.ID ?? null
+                );
+            }
+            if (embeddedOwner && !UUIDsEqual(embeddedOwner, contextUser.ID)) {
+                throw new CredentialOwnerMismatchError(credential.Name, embeddedOwner, contextUser.ID);
+            }
+        }
+
+        if (options.requireCallerAuthorization !== true) {
+            return;
+        }
+
+        if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser)) {
+            throw new CredentialAccessDeniedError(
+                credential.Name,
+                contextUser?.ID ?? null,
+                'Authenticated user context is required.'
+            );
+        }
+        if (contextUser.ImpersonationContext) {
+            throw new CredentialAccessDeniedError(
+                credential.Name,
+                contextUser.ID,
+                'Impersonation sessions cannot access credentials.'
+            );
+        }
+        if (isDelegated || IsOwnerOrSystemUser(contextUser) || this.callerHasCredentialsReadPermission(contextUser)) {
+            return;
+        }
+
+        throw new CredentialAccessDeniedError(
+            credential.Name,
+            contextUser.ID,
+            "Caller lacks 'Read' permission on 'MJ: Credentials'."
+        );
+    }
+
+    /**
+     * Checks whether `contextUser` has `Read` permission on `MJ: Credentials` via the engine's metadata provider.
+     * Fails closed (`false`) when metadata or permission evaluation is unavailable.
+     */
+    private callerHasCredentialsReadPermission(contextUser: UserInfo): boolean {
+        const md = this.ProviderToUse;
+        const entityInfo = typeof md?.EntityByName === 'function' ? md.EntityByName('MJ: Credentials') : undefined;
+        if (!entityInfo || typeof entityInfo.CheckPermissions !== 'function') {
+            return false;
+        }
+        return entityInfo.CheckPermissions(contextUser, EntityPermissionType.Read, false);
+    }
+
+    /**
+     * Enforces that any credential payload carrying `ownerUserId` can only be resolved by that
+     * exact, non-anonymous, non-impersonated user.
+     */
+    private assertOwnerUserMatch(
+        credential: MJCredentialEntity,
+        parsedValues: Record<string, string>,
+        contextUser: UserInfo | undefined
+    ): void {
+        if (!parsedValues.ownerUserId) {
+            return;
+        }
+        const requestingUserId = contextUser?.ID ?? null;
+        if (
+            !requestingUserId ||
+            IsAnonymousPrincipal(contextUser) ||
+            Boolean(contextUser?.ImpersonationContext) ||
+            !UUIDsEqual(parsedValues.ownerUserId, requestingUserId)
+        ) {
+            throw new CredentialOwnerMismatchError(
+                credential.Name,
+                parsedValues.ownerUserId,
+                requestingUserId
+            );
+        }
+    }
+
+    /**
+     * Extracts the trailing owner user ID from a canonical `UserOAuth3LO:<provider>:<ownerUserId>` name.
+     */
+    private extractDelegatedOwnerUserId(credentialName: string): string | null {
+        const trimmed = credentialName.trim();
+        if (!trimmed.toLowerCase().startsWith(USER_DELEGATED_CREDENTIAL_PREFIX.toLowerCase())) {
+            return null;
+        }
+        const remainder = trimmed.slice(USER_DELEGATED_CREDENTIAL_PREFIX.length);
+        const lastColon = remainder.lastIndexOf(':');
+        if (lastColon < 0) {
+            return null;
+        }
+        const candidate = remainder.slice(lastColon + 1).trim();
+        return candidate.length > 0 ? candidate : null;
     }
 
     /**

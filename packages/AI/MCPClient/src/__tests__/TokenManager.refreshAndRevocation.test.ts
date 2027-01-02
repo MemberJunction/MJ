@@ -247,14 +247,14 @@ vi.mock('../oauth/OAuthAuditLogger.js', () => ({
 import { TokenManager } from '../oauth/TokenManager.js';
 import type { OAuthClientRegistration, OAuthTokenSet } from '../oauth/types.js';
 
-const CONNECTION_ID = 'conn-1';
-const USER_A = { ID: 'user-a' } as UserInfo;
-const USER_B = { ID: 'user-b' } as UserInfo;
+const CONNECTION_ID = 'c0000000-0000-4000-8000-000000000001';
+const USER_A = { ID: 'a0000000-0000-4000-8000-00000000000a', Email: 'a@example.com' } as UserInfo;
+const USER_B = { ID: 'b0000000-0000-4000-8000-00000000000b', Email: 'b@example.com' } as UserInfo;
 const TOKEN_ENDPOINT = 'https://auth.example.com/oauth/token';
 
 const CLIENT_REG: OAuthClientRegistration = {
     connectionId: CONNECTION_ID,
-    serverId: 'server-1',
+    serverId: 'd0000000-0000-4000-8000-000000000001',
     issuer: 'https://auth.example.com',
     clientId: 'client-1',
     redirectUris: ['https://app.example.com/oauth/callback'],
@@ -358,26 +358,30 @@ describe('TokenManager refresh serialization and revocation coordination', () =>
 
         const manager = new TokenManager();
 
-        // Both callers load the expired token set before either refreshes
-        const loadedByA = await manager.LoadTokens(CONNECTION_ID, USER_A);
-        const loadedByB = await manager.LoadTokens(CONNECTION_ID, USER_B);
-        expect(loadedByA?.refreshToken).toBe('refresh-1');
-        expect(loadedByB?.refreshToken).toBe('refresh-1');
+        // Two snapshots of the same user load the expired token set before either refreshes
+        const firstSnapshot = await manager.LoadTokens(CONNECTION_ID, USER_A);
+        const secondSnapshot = await manager.LoadTokens(CONNECTION_ID, USER_A);
+        expect(firstSnapshot?.refreshToken).toBe('refresh-1');
+        expect(secondSnapshot?.refreshToken).toBe('refresh-1');
 
-        // Caller B refreshes first and releases refreshLocks
-        const resultB = await manager.RefreshTokens(CONNECTION_ID, loadedByB!, CLIENT_REG, TOKEN_ENDPOINT, USER_B);
-        expect(resultB.success).toBe(true);
-        expect(resultB.tokens?.accessToken).toBe('access-2');
-        expect(resultB.tokens?.refreshToken).toBe('refresh-2');
+        // First call refreshes and releases refreshLocks
+        const resultFirst = await manager.RefreshTokens(CONNECTION_ID, firstSnapshot!, CLIENT_REG, TOKEN_ENDPOINT, USER_A);
+        expect(resultFirst.success).toBe(true);
+        expect(resultFirst.tokens?.accessToken).toBe('access-2');
+        expect(resultFirst.tokens?.refreshToken).toBe('refresh-2');
 
-        // Caller A later enters RefreshTokens with its stale snapshot
-        const resultA = await manager.RefreshTokens(CONNECTION_ID, loadedByA!, CLIENT_REG, TOKEN_ENDPOINT, USER_A);
-        expect(resultA.success).toBe(true);
-        expect(resultA.tokens?.accessToken).toBe('access-2');
-        expect(resultA.tokens?.refreshToken).toBe('refresh-2');
+        // Second call later enters RefreshTokens with its stale snapshot
+        const resultSecond = await manager.RefreshTokens(CONNECTION_ID, secondSnapshot!, CLIENT_REG, TOKEN_ENDPOINT, USER_A);
+        expect(resultSecond.success).toBe(true);
+        expect(resultSecond.tokens?.accessToken).toBe('access-2');
+        expect(resultSecond.tokens?.refreshToken).toBe('refresh-2');
 
         // The rotating refresh token must only be submitted once
         expect(submittedRefreshTokens).toEqual(['refresh-1']);
+
+        // Cross-user isolation (F-11 / F-05): USER_B must not be able to read USER_A's owner-bound tokens
+        const crossUserLoad = await manager.LoadTokens(CONNECTION_ID, USER_B);
+        expect(crossUserLoad).toBeNull();
     });
 
     it('uses the latest stored refresh token if stored tokens rotated and expired again before caller enters RefreshTokens', async () => {

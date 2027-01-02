@@ -560,10 +560,28 @@ export function MountAuthenticatedCoreRoutes(app: Application, routers: CoreAuth
 }
 
 /**
+ * Creates a fail-closed HTTP 404 handler for disabled external Remote Operations surfaces
+ * (`/graphql/ops` and `/api/v1/ops`). Mounted before the primary GraphQL and generic REST
+ * routers so requests never fall through into the internal Apollo schema or generic entity
+ * CRUD router when `externalOpsSurface.enabled` is false (White Hat OPS-GQL-ISOLATION-01 / OPS-REST).
+ */
+export function CreateDisabledExternalOpsHandler(surface: 'REST' | 'GraphQL'): express.RequestHandler {
+    return (_req: express.Request, res: express.Response): void => {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(404).json({
+            error: 'Not Found',
+            code: 'EXTERNAL_OPS_SURFACE_DISABLED',
+            message: `External Remote Operations ${surface} surface is disabled.`,
+        });
+    };
+}
+
+/**
  * Mounts the hardened external Remote Operations REST surface (`ApiRoute(restPath)`, default
- * `/api/v1/ops`) when `externalOpsSurface.enabled` is true. Returns the mounted path or `undefined`
- * when disabled. Mounted PRE-AUTH with {@link CreateExternalOpsAuthMiddleware} so both
- * `PublicAnonymous` and authenticated external operations are served cleanly while invalid
+ * `/api/v1/ops`) when `externalOpsSurface.enabled` is true. When disabled, mounts a fail-closed
+ * HTTP 404 handler on that path (preventing fallthrough to the generic `/api/v1/:entity/:id`
+ * REST router) and returns `undefined`. Mounted PRE-AUTH with {@link CreateExternalOpsAuthMiddleware}
+ * so both `PublicAnonymous` and authenticated external operations are served cleanly while invalid
  * credentials still fail closed with 401.
  */
 export function MountExternalOpsRESTRoute(
@@ -572,11 +590,12 @@ export function MountExternalOpsRESTRoute(
     log: RouteLog,
 ): string | undefined {
     const extConfig = configInfo.externalOpsSurface;
+    const restPath = extConfig?.restPath || EXTERNAL_OPS_REST_MOUNT_PATH;
+    const mountPath = ApiRoute(restPath);
     if (!extConfig?.enabled) {
+        app.use(mountPath, CreateDisabledExternalOpsHandler('REST'));
         return undefined;
     }
-    const restPath = extConfig.restPath || EXTERNAL_OPS_REST_MOUNT_PATH;
-    const mountPath = ApiRoute(restPath);
     const authMiddleware = CreateExternalOpsAuthMiddleware(dataSources);
     const restRouter = CreateExternalOpsRESTRouter({
         ResolveProvider: async () => CreateIsolatedProvider(),

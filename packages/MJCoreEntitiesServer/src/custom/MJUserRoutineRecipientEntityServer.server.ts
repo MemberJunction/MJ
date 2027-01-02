@@ -1,20 +1,56 @@
-import { BaseEntity, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
-import { RegisterClass } from '@memberjunction/global';
+import {
+    BaseEntity,
+    BaseEntityResult,
+    EntityDeleteOptions,
+    EntitySaveOptions,
+    IEntityDataProvider,
+    IMetadataProvider,
+    LogError,
+    RunView,
+    UserInfo,
+    ValidationErrorInfo,
+    ValidationErrorType,
+    ValidationResult,
+    WellKnownUserSource,
+} from '@memberjunction/core';
+import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJUserRoutineRecipientEntity } from '@memberjunction/core-entities';
+import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
+
+/** Fields on `MJ: User Routine Recipients` that non-owner callers may not target with `'Use'` transaction variables. */
+const RECIPIENT_TX_VAR_GUARDED_FIELDS = ['ID', 'RoutineID'] as const;
+
+function isMetadataProvider(
+    provider: IEntityDataProvider | null | undefined
+): provider is IEntityDataProvider & IMetadataProvider {
+    return Boolean(provider && 'ProviderType' in provider);
+}
+
+function isSystemOrOwnerUser(user: UserInfo | null | undefined): boolean {
+    if (!user) {
+        return false;
+    }
+    if (WellKnownUserSource.Instance.IsSystemUser(user)) {
+        return true;
+    }
+    return user.Type?.trim().toLowerCase() === 'owner';
+}
 
 /**
- * Server-side UserRoutineRecipient entity enforcing the recipient-exclusivity invariant:
- * **exactly one** of `UserID` / `Email` must be set — never both, never neither.
- *
- * Mirrors `MJAISkillPermissionEntityServer`'s grantee-exclusivity gate. A recipient is
- * either an internal MJ user (UserID → in-app and/or email via the user's address) or an
- * external email address (Email) — a row carrying both is ambiguous and a row carrying
- * neither is undeliverable. Enforced here as a version-controlled, deterministic
- * server-side gate so the invariant holds on every server save path (`Save()` calls
- * `Validate()` and the ClassFactory resolves this higher-priority subclass server-side).
+ * Server-side UserRoutineRecipient entity enforcing:
+ * 1. **Recipient-exclusivity invariant** (`Validate`): **exactly one** of `UserID` / `Email`
+ *    must be set — never both, never neither.
+ * 2. **Parent-routine ownership defense** (`Save` & `Delete`, `F-10`): non-System, non-Owner
+ *    callers may only add, update, or remove recipients on an `MJ: User Routines` row that they
+ *    own (`routine.UserID === contextUser.ID`), preventing `Developer`, `Integration`, or other
+ *    users from silently adding themselves to another user's routine to exfiltrate briefings.
  */
 @RegisterClass(BaseEntity, 'MJ: User Routine Recipients')
 export class MJUserRoutineRecipientEntityServer extends MJUserRoutineRecipientEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override Validate(): ValidationResult {
         const result = super.Validate();
         const hasUser = this.UserID != null;
@@ -29,5 +65,161 @@ export class MJUserRoutineRecipientEntityServer extends MJUserRoutineRecipientEn
         }
         result.Success = result.Success && result.Errors.length === 0;
         return result;
+    }
+
+    public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        if (provider?.ProviderType === 'Database') {
+            const actor = this.ContextCurrentUser;
+            const opType: 'create' | 'update' = this.IsSaved ? 'update' : 'create';
+            if (!isSystemOrOwnerUser(actor)) {
+                if (!actor?.ID) {
+                    return this.recordDenied(
+                        opType,
+                        'Authenticated user context is required to manage routine recipients.'
+                    );
+                }
+                if (IsSetByTransactionVariable(this, RECIPIENT_TX_VAR_GUARDED_FIELDS)) {
+                    return this.recordDenied(
+                        opType,
+                        'Transaction variables cannot target ID or RoutineID on MJ: User Routine Recipients.'
+                    );
+                }
+                const routineField =
+                    typeof this.GetFieldByName === 'function' ? this.GetFieldByName('RoutineID') : null;
+                const oldRoutineId =
+                    typeof routineField?.OldValue === 'string' && routineField.OldValue.trim().length > 0
+                        ? routineField.OldValue.trim()
+                        : null;
+                const curRoutineId =
+                    typeof this.RoutineID === 'string' && this.RoutineID.trim().length > 0
+                        ? this.RoutineID.trim()
+                        : null;
+                if (
+                    this.IsSaved &&
+                    routineField?.Dirty &&
+                    oldRoutineId &&
+                    (!curRoutineId || !UUIDsEqual(oldRoutineId, curRoutineId))
+                ) {
+                    return this.recordDenied(
+                        'update',
+                        'RoutineID is immutable on an existing routine recipient.'
+                    );
+                }
+                const targetRoutineId = (this.IsSaved ? oldRoutineId : null) ?? curRoutineId;
+                if (!targetRoutineId || !(await this.callerOwnsParentRoutine(provider, actor, targetRoutineId))) {
+                    return this.recordDenied(
+                        opType,
+                        'You can only manage recipients for routines that you own.'
+                    );
+                }
+            }
+        }
+        return super.Save(options);
+    }
+
+    public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        if (provider?.ProviderType === 'Database') {
+            const actor = this.ContextCurrentUser;
+            if (!isSystemOrOwnerUser(actor)) {
+                if (!actor?.ID) {
+                    return this.recordDenied(
+                        'delete',
+                        'Authenticated user context is required to remove routine recipients.'
+                    );
+                }
+                const targetRoutineId = await this.resolvePersistedRoutineId(provider, actor);
+                if (!targetRoutineId || !(await this.callerOwnsParentRoutine(provider, actor, targetRoutineId))) {
+                    return this.recordDenied(
+                        'delete',
+                        'You can only remove recipients from routines that you own.'
+                    );
+                }
+            }
+        }
+        return super.Delete(options);
+    }
+
+    private async resolvePersistedRoutineId(
+        provider: IMetadataProvider,
+        actor: UserInfo
+    ): Promise<string | null> {
+        const routineField =
+            typeof this.GetFieldByName === 'function' ? this.GetFieldByName('RoutineID') : null;
+        if (typeof routineField?.OldValue === 'string' && routineField.OldValue.trim().length > 0) {
+            return routineField.OldValue.trim();
+        }
+        if (this.ID && IsValidUUID(this.ID)) {
+            const lookupUser = await this.resolveLookupUser(provider, actor);
+            const res = await RunView.FromMetadataProvider(provider).RunView<{ RoutineID?: string | null }>(
+                {
+                    EntityName: 'MJ: User Routine Recipients',
+                    ExtraFilter: `ID='${EscapeSQLString(this.ID.trim())}'`,
+                    Fields: ['RoutineID'],
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple',
+                },
+                lookupUser
+            );
+            if (res.Success && res.Results.length > 0 && res.Results[0].RoutineID?.trim()) {
+                return res.Results[0].RoutineID.trim();
+            }
+        }
+        return typeof this.RoutineID === 'string' && this.RoutineID.trim().length > 0
+            ? this.RoutineID.trim()
+            : null;
+    }
+
+    private async callerOwnsParentRoutine(
+        provider: IMetadataProvider,
+        actor: UserInfo,
+        routineId: string
+    ): Promise<boolean> {
+        if (!IsValidUUID(routineId)) {
+            return false;
+        }
+        try {
+            const lookupUser = await this.resolveLookupUser(provider, actor);
+            const res = await RunView.FromMetadataProvider(provider).RunView<{ ID?: string; UserID?: string | null }>(
+                {
+                    EntityName: 'MJ: User Routines',
+                    ExtraFilter: `ID='${EscapeSQLString(routineId)}'`,
+                    Fields: ['ID', 'UserID'],
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple',
+                },
+                lookupUser
+            );
+            if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
+                return false;
+            }
+            const routine = res.Results[0];
+            return Boolean(routine?.UserID && UUIDsEqual(routine.UserID, actor.ID));
+        } catch (error) {
+            LogError(
+                `MJUserRoutineRecipientEntityServer: failed verifying parent routine ${routineId}: ${
+                    error instanceof Error ? error.message : String(error)
+                }`
+            );
+            return false;
+        }
+    }
+
+    private async resolveLookupUser(provider: IMetadataProvider, fallbackActor: UserInfo): Promise<UserInfo> {
+        return (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? fallbackActor;
+    }
+
+    private recordDenied(type: 'create' | 'update' | 'delete', message: string): false {
+        const result = new BaseEntityResult();
+        result.Success = false;
+        result.Type = type;
+        result.Message = message;
+        result.StartedAt = new Date();
+        result.EndedAt = new Date();
+        this.RegisterResultHistoryEntry(result);
+        return false;
     }
 }

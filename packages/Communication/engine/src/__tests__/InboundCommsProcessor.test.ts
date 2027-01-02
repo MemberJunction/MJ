@@ -386,6 +386,74 @@ describe('InboundCommsTypes & InboundCommsProcessor', () => {
         expect(EvaluateInboundEmailSenderAuth('alice@victim.com').Verified).toBe(false);
     });
 
+    it('F-32: enforces trusted authserv-id allowlist (via options or MJ_TRUSTED_EMAIL_AUTHSERV_IDS) and fails closed on spoofed/unrecognized MTAs', () => {
+        const spoofedHeader = {
+            'Authentication-Results':
+                'evil.attacker.invalid; dmarc=pass header.from=victim.com; dkim=pass header.d=victim.com',
+        };
+        const googleHeader = {
+            'Authentication-Results':
+                'mx.google.com; dmarc=pass header.from=victim.com; dkim=pass header.d=victim.com',
+        };
+        const outlookHeader = {
+            'Authentication-Results':
+                'nam11-dm6-obe.outbound.protection.outlook.com; dmarc=pass header.from=victim.com',
+        };
+
+        // Explicit allowlist rejects spoofed authserv-id fail-closed
+        const spoofedRes = EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, spoofedHeader, {
+            TrustedAuthservIds: ['mx.google.com', '.protection.outlook.com'],
+        });
+        expect(spoofedRes.Verified).toBe(false);
+        expect(spoofedRes.Detail).toContain('not in the trusted allowlist');
+
+        // Explicit allowlist accepts exact match and leading-dot subdomain match
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, googleHeader, {
+                TrustedAuthservIds: ['mx.google.com', '.protection.outlook.com'],
+            }).Verified
+        ).toBe(true);
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, outlookHeader, {
+                TrustedAuthservIds: ['mx.google.com', '.protection.outlook.com'],
+            }).Verified
+        ).toBe(true);
+
+        // Missing authserv-id or empty allowlist fails closed
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, {
+                'Authentication-Results': '; dmarc=pass header.from=victim.com',
+            }, {
+                TrustedAuthservIds: ['mx.google.com'],
+            }).Verified
+        ).toBe(false);
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, googleHeader, {
+                TrustedAuthservIds: [],
+            }).Verified
+        ).toBe(false);
+        expect(
+            EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, googleHeader, {
+                RequireTrustedAuthservId: true,
+            }).Verified
+        ).toBe(false);
+
+        // Environment variable MJ_TRUSTED_EMAIL_AUTHSERV_IDS enforces allowlist automatically
+        const prevEnv = process.env['MJ_TRUSTED_EMAIL_AUTHSERV_IDS'];
+        try {
+            process.env['MJ_TRUSTED_EMAIL_AUTHSERV_IDS'] = 'mx.google.com, .protection.outlook.com';
+            expect(EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, spoofedHeader).Verified).toBe(false);
+            expect(EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, googleHeader).Verified).toBe(true);
+            expect(EvaluateInboundEmailSenderAuth('alice@victim.com', undefined, outlookHeader).Verified).toBe(true);
+        } finally {
+            if (prevEnv === undefined) {
+                delete process.env['MJ_TRUSTED_EMAIL_AUTHSERV_IDS'];
+            } else {
+                process.env['MJ_TRUSTED_EMAIL_AUTHSERV_IDS'] = prevEnv;
+            }
+        }
+    });
+
     it('IsEndpointSuppressedForChannel fails closed when endpoint lookup errors or throws', async () => {
         const failingProvider = {
             ProviderType: 'Database',

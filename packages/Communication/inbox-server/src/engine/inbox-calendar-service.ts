@@ -27,6 +27,7 @@ import {
 import {
   CalendarEventLinks,
   LocalJsonCommunicationProvider,
+  MJ_MOCK_COMM_DIR_ENV,
   type LocalJsonCommunicationCredentials,
 } from '@memberjunction/communication-engine';
 import {
@@ -56,6 +57,7 @@ import {
   type CalendarSuggestedTimeSlot,
 } from '@memberjunction/calendar-core';
 import { LoadAndResolveEffectiveInboxPolicy } from '../governance/governance-policy-engine.js';
+import { ParseSafeLocalJsonSyncPolicy } from '../registries/local-json-multisource-helpers.js';
 
 /** Maximum calendar query window in days to prevent unbounded provider fetches. */
 const MAX_CALENDAR_WINDOW_DAYS = 92; // caps range queries to one calendar quarter
@@ -1572,35 +1574,38 @@ export class InboxCalendarService {
       return this.resolveOAuthHandle(provider, user, account, channelType, 'Gmail', 'Google', 'success');
     }
     if (driverClass === 'LocalJson' || driverClass === 'LocalJsonMultiSource') {
-      const driver = new LocalJsonCommunicationProvider();
-      let mockDir: string | undefined;
-      let fixtureFilePath: string | undefined;
-      if (account.SyncPolicyJSON) {
-        try {
-          const parsed = JSON.parse(account.SyncPolicyJSON) as { MockDir?: string; FixtureFilePath?: string };
-          if (typeof parsed.MockDir === 'string' && parsed.MockDir.trim()) mockDir = parsed.MockDir.trim();
-          if (typeof parsed.FixtureFilePath === 'string' && parsed.FixtureFilePath.trim()) {
-            fixtureFilePath = parsed.FixtureFilePath.trim();
-          }
-        } catch {
-          // ignore malformed optional policy JSON
-        }
+      // Security (F-16 / N-2): Reuse LocalJsonMultiSourceInboxProvider confinement — require
+      // server MJ_MOCK_COMM_DIR, NEVER read MockDir/FixtureFilePath from user-writable SyncPolicyJSON,
+      // parse via ParseSafeLocalJsonSyncPolicy, and reject path traversal in AddressOrHandle.
+      const configuredDir = process.env[MJ_MOCK_COMM_DIR_ENV]?.trim();
+      if (!configuredDir) {
+        return null;
       }
+      const mailbox = account.AddressOrHandle?.trim();
+      if (!mailbox || /[\\/]|\.\./.test(mailbox)) {
+        return null;
+      }
+      const policy = ParseSafeLocalJsonSyncPolicy(account.SyncPolicyJSON, configuredDir);
+      const driver = new LocalJsonCommunicationProvider(configuredDir, {
+        PersistWrites: policy.PersistWrites,
+        FixtureFilePath: policy.FixtureFilePath ?? undefined,
+      });
       const creds: LocalJsonCommunicationCredentials = {
-        disableEnvironmentFallback: false,
-        ...(mockDir ? { mockDir } : {}),
-        ...(fixtureFilePath ? { FixtureFilePath: fixtureFilePath } : {}),
+        disableEnvironmentFallback: true,
+        mockDir: configuredDir,
+        PersistWrites: policy.PersistWrites,
+        ...(policy.FixtureFilePath ? { FixtureFilePath: policy.FixtureFilePath } : {}),
       };
       return {
         Account: account,
         ChannelType: channelType,
         DriverClass: driverClass,
         ProviderName: 'Local JSON',
-        ProviderLabel: account.DisplayLabel || 'ICF Calendar',
+        ProviderLabel: account.DisplayLabel || 'Local Calendar',
         ColorSlot: 'accent',
         Driver: driver,
         Credentials: creds,
-        Mailbox: account.AddressOrHandle || 'claire.dubois@icf-cheese.org',
+        Mailbox: mailbox,
         HealthStatus: 'Healthy',
         RemediationHint: null,
       };

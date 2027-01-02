@@ -8,7 +8,9 @@
  */
 
 import { Metadata, RunView, UserInfo, LogError, LogStatus, BaseEntity, CompositeKey, IMetadataProvider } from '@memberjunction/core';
+import { EscapeSQLString } from '@memberjunction/global';
 import type { AuthServerMetadata, CachedAuthServerMetadata } from './types.js';
+import { SafeOAuthHttpFetch, ValidateMCPOAuthEndpointUrl } from './SafeOAuthHttpFetch.js';
 
 /** Entity name for OAuth auth server metadata cache */
 const ENTITY_OAUTH_METADATA_CACHE = 'MJ: O Auth Auth Server Metadata Cache';
@@ -276,7 +278,7 @@ export class AuthServerDiscovery {
      * @returns Validated metadata or null if invalid
      */
     private async fetchFromEndpoint(url: string): Promise<AuthServerMetadata | null> {
-        const response = await fetch(url, {
+        const response = await SafeOAuthHttpFetch(url, {
             method: 'GET',
             headers: {
                 'Accept': 'application/json'
@@ -319,11 +321,18 @@ export class AuthServerDiscovery {
             return false;
         }
 
-        // Validate endpoints are URLs
-        if (typeof data['authorization_endpoint'] !== 'string') {
+        // Validate endpoints are SSRF-safe URLs
+        if (typeof data['authorization_endpoint'] !== 'string' || ValidateMCPOAuthEndpointUrl(data['authorization_endpoint'], 'authorization_endpoint') !== null) {
             return false;
         }
-        if (typeof data['token_endpoint'] !== 'string') {
+        if (typeof data['token_endpoint'] !== 'string' || ValidateMCPOAuthEndpointUrl(data['token_endpoint'], 'token_endpoint') !== null) {
+            return false;
+        }
+        if (
+            data['registration_endpoint'] !== undefined &&
+            (typeof data['registration_endpoint'] !== 'string' ||
+                ValidateMCPOAuthEndpointUrl(data['registration_endpoint'], 'registration_endpoint') !== null)
+        ) {
             return false;
         }
 
@@ -354,7 +363,7 @@ export class AuthServerDiscovery {
                 ExpiresAt: Date;
             }>({
                 EntityName: ENTITY_OAUTH_METADATA_CACHE,
-                ExtraFilter: `IssuerURL='${issuerUrl.replace(/'/g, "''")}'`,
+                ExtraFilter: `IssuerURL='${EscapeSQLString(issuerUrl)}'`,
                 Fields: ['MetadataJSON', 'CachedAt', 'ExpiresAt'],
                 ResultType: 'simple'
             }, contextUser);
@@ -407,7 +416,7 @@ export class AuthServerDiscovery {
                 // Check if record exists
                 const existing = await rv.RunView<{ ID: string }>({
                     EntityName: ENTITY_OAUTH_METADATA_CACHE,
-                    ExtraFilter: `IssuerURL='${issuerUrl.replace(/'/g, "''")}'`,
+                    ExtraFilter: `IssuerURL='${EscapeSQLString(issuerUrl)}'`,
                     Fields: ['ID'],
                     ResultType: 'simple'
                 }, contextUser);
@@ -511,7 +520,7 @@ export class AuthServerDiscovery {
 
             const existing = await rv.RunView<{ ID: string }>({
                 EntityName: ENTITY_OAUTH_METADATA_CACHE,
-                ExtraFilter: `IssuerURL='${issuerUrl.replace(/'/g, "''")}'`,
+                ExtraFilter: `IssuerURL='${EscapeSQLString(issuerUrl)}'`,
                 Fields: ['ID'],
                 ResultType: 'simple'
             }, contextUser);

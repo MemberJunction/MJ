@@ -22,7 +22,7 @@ import type { PoliteDeclineDispatchPayload, UnmatchedExternalReplyMode } from '.
  */
 
 import { randomUUID } from 'node:crypto';
-import { IMetadataProvider, LogError, LogStatus, Metadata, type MJLimitsOverride, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
+import { IMetadataProvider, IsOwnerOrSystemUser, LogError, LogStatus, Metadata, type MJLimitsOverride, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import { BaseSingleton, EscapeSQLString, GetGlobalObjectStore, IsValidUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import {
     MJAIAgentEntity,
@@ -69,6 +69,7 @@ import {
     NormalizeApplicationKey,
     WakeStartupGuard,
 } from './wake-coalescer';
+import { GetActiveInterAgentRequestScope } from './helpers/InterAgentRequestScope';
 
 /**
  * Strongly-typed `resumeState` payload carried on `AgentWake` routines.
@@ -384,6 +385,24 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
         const envelope = this.parseInterAgentEnvelope(request.Comments);
         const isInterAgent = envelope?.interAgentCoordination === true && Boolean(envelope.senderUserID);
 
+        if (isInterAgent) {
+            if (!request.RequestForUserID) {
+                return this.notTriggered('SKIPPED_NOT_APPLICABLE', 'Inter-agent request is missing RequestForUserID.');
+            }
+            if (envelope?.targetUserID && !UUIDsEqual(envelope.targetUserID, request.RequestForUserID)) {
+                return this.notTriggered(
+                    'SKIPPED_NOT_APPLICABLE',
+                    'Inter-agent envelope targetUserID does not match RequestForUserID.'
+                );
+            }
+            if (!UUIDsEqual(contextUser.ID, request.RequestForUserID) && !IsOwnerOrSystemUser(contextUser)) {
+                return this.notTriggered(
+                    'POLICY_DENIED',
+                    'Only the assigned recipient or an Owner/System user may trigger an inter-agent resolution wake.'
+                );
+            }
+        }
+
         const targetUserID = isInterAgent
             ? envelope!.senderUserID!
             : request.RequestForUserID || request.ResponseByUserID || contextUser.ID;
@@ -469,6 +488,15 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
         metadataProvider?: IMetadataProvider,
         now: Date = new Date()
     ): Promise<AgentWakeTriggerResult> {
+        // Capture verified server scope synchronously before any await (F-23 / H3).
+        const interAgentScope = GetActiveInterAgentRequestScope();
+        if (!interAgentScope) {
+            return this.notTriggered(
+                'SKIPPED_NOT_APPLICABLE',
+                'Incoming inter-agent wakes require a verified server inter-agent request scope.'
+            );
+        }
+
         if (!contextUser || !request.AgentID || request.Status !== 'Requested') {
             return this.notTriggered('SKIPPED_NOT_APPLICABLE', 'Request is not a newly requested agent request.');
         }
@@ -478,10 +506,30 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
             return this.notTriggered('SKIPPED_NOT_APPLICABLE', 'Request is not an InterAgent coordination request.');
         }
 
-        const targetUserID = envelope.targetUserID || request.RequestForUserID;
+        // Never allow client-authored Comments JSON to override RequestForUserID or spoof senderUserID.
+        const targetUserID = request.RequestForUserID;
         if (!targetUserID) {
-            return this.notTriggered('SKIPPED_NOT_APPLICABLE', 'No targetUserID found on InterAgent request.');
+            return this.notTriggered('SKIPPED_NOT_APPLICABLE', 'No RequestForUserID found on InterAgent request.');
         }
+        if (!UUIDsEqual(interAgentScope.TargetUserID, targetUserID)) {
+            return this.notTriggered(
+                'SKIPPED_NOT_APPLICABLE',
+                'Inter-agent request RequestForUserID does not match the verified server scope target.'
+            );
+        }
+        if (envelope.targetUserID && !UUIDsEqual(envelope.targetUserID, targetUserID)) {
+            return this.notTriggered(
+                'SKIPPED_NOT_APPLICABLE',
+                'Inter-agent envelope targetUserID does not match RequestForUserID.'
+            );
+        }
+        if (envelope.senderUserID && !UUIDsEqual(envelope.senderUserID, interAgentScope.SenderUserID)) {
+            return this.notTriggered(
+                'SKIPPED_NOT_APPLICABLE',
+                'Inter-agent envelope senderUserID does not match the server-verified sender.'
+            );
+        }
+        const verifiedSenderUserID = interAgentScope.SenderUserID;
 
         const startupEval = WakeStartupGuard.Instance.EvaluateEventWakeTrigger({
             EventTimestamp: now,
@@ -511,20 +559,22 @@ export class AgentWakeTriggerService extends BaseSingleton<AgentWakeTriggerServi
             saveUser,
             { provider: metadataProvider, preferCache: true }
         );
-        if (!policyEval.Allowed || !policyEval.Policy || policyEval.Policy.AllowInterAgentCoordination === false) {
+        if (!policyEval.Allowed || !policyEval.Policy || policyEval.Policy.AllowInterAgentCoordination !== true) {
             const reason = policyEval.Allowed && policyEval.Policy
-                ? `Target user ${targetUserID} does not have AllowInterAgentCoordination enabled.`
+                ? `Target user ${targetUserID} does not have AllowInterAgentCoordination explicitly enabled.`
                 : policyEval.Reason;
             return this.notTriggered('POLICY_DENIED', reason);
         }
         const policy = policyEval.Policy;
 
         const workstreamKey = envelope.workstreamKey?.trim() || 'inter-agent-inbox';
-        const wakeReason = `Incoming inter-agent request from ${envelope.senderUserName || 'colleague'}: "${envelope.subject || 'Coordination request'}"`;
+        const wakeReason = `Incoming inter-agent coordination request (${request.ID}) — untrusted external trigger`;
         const resumeState: AgentWakeResumeState = {
             triggerType: 'InterAgentRequestReceived',
+            interAgentCoordination: true,
+            senderTrustLevel: 'untrusted_external',
             requestID: request.ID,
-            senderUserID: envelope.senderUserID ?? null,
+            senderUserID: verifiedSenderUserID,
             senderUserName: envelope.senderUserName ?? null,
             senderAgentID: envelope.senderAgentID ?? request.AgentID,
             subject: envelope.subject ?? null,

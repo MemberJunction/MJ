@@ -114,7 +114,10 @@ export class ResourcePermissionEngine extends BaseEngine<ResourcePermissionEngin
         // Combine user-specific permissions and role-based permissions
         const allPermissionsForUser = userPermissions.concat(rolePermissions);
 
-        const approvedPermissionsForUser = allPermissionsForUser.filter((p) => p.Status === 'Approved');
+        const nowMs = Date.now();
+        const approvedPermissionsForUser = allPermissionsForUser.filter((p) =>
+            p.Status === 'Approved' && ResourcePermissionEngine.isPermissionActiveAt(p, nowMs)
+        );
 
         // If no permissions are found, return null
         if (approvedPermissionsForUser.length === 0) {
@@ -149,8 +152,11 @@ export class ResourcePermissionEngine extends BaseEngine<ResourcePermissionEngin
         }
         permissions = permissions.concat(rolePermissions);
 
-        // now filter to ONLY approved permissions
-        permissions = permissions.filter((r) => r.Status === 'Approved');
+        // now filter to ONLY approved and temporally active permissions (F-44)
+        const nowMs = Date.now();
+        permissions = permissions.filter((r) =>
+            r.Status === 'Approved' && ResourcePermissionEngine.isPermissionActiveAt(r, nowMs)
+        );
 
         // now, we reduce the array so that we only have the highest permission level for each resourcetypeid/resourcerecordid combination.
         // Keyed by the normalized pair so this stays linear; a swap deletes and re-adds the key, which moves the
@@ -178,6 +184,26 @@ export class ResourcePermissionEngine extends BaseEngine<ResourcePermissionEngin
         }
 
         return [...reducedPermissions.values()];
+    }
+
+    /**
+     * Returns true when `permission`'s optional `StartSharingAt` / `EndSharingAt` temporal window
+     * covers `nowMs` (F-44: expired or not-yet-active shares must not be honored).
+     */
+    private static isPermissionActiveAt(permission: MJResourcePermissionEntity, nowMs: number): boolean {
+        if (permission.StartSharingAt) {
+            const startMs = new Date(permission.StartSharingAt).getTime();
+            if (!Number.isNaN(startMs) && startMs > nowMs) {
+                return false;
+            }
+        }
+        if (permission.EndSharingAt) {
+            const endMs = new Date(permission.EndSharingAt).getTime();
+            if (!Number.isNaN(endMs) && endMs < nowMs) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

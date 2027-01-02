@@ -61,6 +61,7 @@ import {
 import { StripAppliedGraphConceptFromRecordChangePayload } from './GraphProposalRecordChangesHelper';
 import {
     IsProtectedHookExemptUser,
+    IsProtectedHookSystemUser,
     QuoteSqlColumnForProvider,
     ResolveProtectedHookProvider,
 } from './ProtectedEntityReadHookHelper';
@@ -158,15 +159,63 @@ export function CanUserReadRecordChangeTargetEntity(
 }
 
 /**
+ * True when `user` carries session-level row restrictions (`APIKeyRowFilters` or
+ * `targetWithinActor` impersonation) that apply even to role-exempt or `Owner` users (`F-28`).
+ */
+export function UserCarriesSessionRowRestrictions(user: UserInfo | null | undefined): boolean {
+    if (!user) {
+        return false;
+    }
+    if (user.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
+        return true;
+    }
+    return Array.isArray(user.APIKeyRowFilters) && user.APIKeyRowFilters.length > 0;
+}
+
+/**
+ * True when `user` is completely exempt from `MJ: Record Changes` target-entity and target-record
+ * verification: System users always qualify; `Owner` users qualify ONLY when they carry neither
+ * `APIKeyRowFilters` nor `targetWithinActor` impersonation restrictions (`F-28`).
+ */
+export function IsRecordChangeReadSecurityExemptUser(user: UserInfo | null | undefined): boolean {
+    if (!user) {
+        return false;
+    }
+    if (IsProtectedHookSystemUser(user)) {
+        return true;
+    }
+    if (UserCarriesSessionRowRestrictions(user)) {
+        return false;
+    }
+    return IsProtectedHookExemptUser(user, true);
+}
+
+function hasMatchingApiKeyReadRowFilter(entity: EntityInfo, user: UserInfo): boolean {
+    const bindings = user.APIKeyRowFilters;
+    if (!Array.isArray(bindings) || bindings.length === 0) {
+        return false;
+    }
+    return bindings.some(
+        (binding) =>
+            binding.PermissionType === EntityPermissionType.Read &&
+            Boolean(binding.EntityID && entity.ID && UUIDsEqual(binding.EntityID, entity.ID)),
+    );
+}
+
+/**
  * True when `targetEntity` (or any IS-A ancestor) has row-level visibility restrictions for
- * `contextUser` — declarative RLS, a `PostRunView` security hook, a single-record read checker,
- * or a hardcoded ACL gate.
+ * `contextUser` — declarative RLS, effective session row filters (`APIKeyRowFilters`,
+ * `targetWithinActor` impersonation), a `PostRunView` security hook, a single-record read checker,
+ * or a hardcoded ACL gate (`F-28`).
  */
 export function TargetEntityRequiresRowVerification(
     targetEntity: EntityInfo,
     contextUser: UserInfo,
     hasConfiguredPermissions: boolean,
 ): boolean {
+    if (contextUser.ImpersonationContext?.ScopeMode === 'targetWithinActor') {
+        return true;
+    }
     let cursor: EntityInfo | null = targetEntity;
     while (cursor) {
         if (IsPostRunViewProtectedEntity(cursor.Name)) {
@@ -178,9 +227,18 @@ export function TargetEntityRequiresRowVerification(
         if (IsHardcodedRowRestrictedEntity(cursor.Name)) {
             return true;
         }
+        if (hasMatchingApiKeyReadRowFilter(cursor, contextUser)) {
+            return true;
+        }
         if (
             hasConfiguredPermissions &&
             !cursor.UserExemptFromRowLevelSecurity(contextUser, EntityPermissionType.Read)
+        ) {
+            return true;
+        }
+        if (
+            typeof cursor.GetEffectiveRowFilterWhereClause === 'function' &&
+            Boolean(cursor.GetEffectiveRowFilterWhereClause(contextUser, EntityPermissionType.Read, '')?.trim())
         ) {
             return true;
         }
@@ -200,7 +258,7 @@ export function BuildRecordChangeEntityPermissionSqlPredicate(
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): string | null {
-    if (IsProtectedHookExemptUser(contextUser, true) || !ProviderHasConfiguredPermissions(provider)) {
+    if (IsRecordChangeReadSecurityExemptUser(contextUser) || !ProviderHasConfiguredPermissions(provider)) {
         return null;
     }
 
@@ -281,7 +339,7 @@ export async function EvaluateRecordChangeTargetAccess(
     graphScopedEntityIds?: UUIDSet,
 ): Promise<Set<number>> {
     const denied = new Set<number>();
-    if (rows.length === 0 || IsProtectedHookExemptUser(contextUser, true)) {
+    if (rows.length === 0 || IsRecordChangeReadSecurityExemptUser(contextUser)) {
         return denied;
     }
 
@@ -696,7 +754,7 @@ export async function EnforceRecordChangeDirectLoadVisibility(
         applyRecordChangeFieldSecurityToEntity(entity, contextUser, resolvedProvider, true);
     }
 
-    if (IsProtectedHookExemptUser(contextUser, true)) {
+    if (IsRecordChangeReadSecurityExemptUser(contextUser)) {
         return true;
     }
 
@@ -819,7 +877,7 @@ export async function CheckSingleRecordChangeReadAccess(
         return false;
     }
     scrubAlwaysHiddenFieldsFromRecordChangeRowInPlace(record, contextUser, provider);
-    if (IsProtectedHookExemptUser(contextUser, true)) {
+    if (IsRecordChangeReadSecurityExemptUser(contextUser)) {
         return true;
     }
     const graphIds = registeredGraphEntityIdProvider?.(provider) ?? new UUIDSet();

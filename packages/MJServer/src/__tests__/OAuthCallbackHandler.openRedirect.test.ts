@@ -64,8 +64,8 @@ describe('OAuthCallbackHandler open-redirect protection', () => {
     });
 
     describe('allowlist edge values', () => {
-        it("allows any origin when the allowlist is ['*'] (MJ's default CORS posture)", () => {
-            expect(makeGuard(['*']).parseAllowedFrontendReturnUrl('https://evil.test/steal')).not.toBeNull();
+        it("fails closed when the allowlist is ['*'] (wildcard never permits arbitrary external OAuth redirects, F-11)", () => {
+            expect(makeGuard(['*']).parseAllowedFrontendReturnUrl('https://evil.test/steal')).toBeNull();
         });
 
         it('an empty allowlist denies every external origin (fails closed)', () => {

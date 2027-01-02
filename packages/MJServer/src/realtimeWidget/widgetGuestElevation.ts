@@ -14,6 +14,7 @@
  */
 
 import { RunView, LogError, type UserInfo, type DatabaseProviderBase } from '@memberjunction/core';
+import { EscapeSQLString } from '@memberjunction/global';
 import type { MJConversationWidgetInstanceEntity } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import type { UserPayload } from '../types.js';
@@ -161,11 +162,23 @@ export function ResolveRecordingStoreUser(contextUser: UserInfo): UserInfo {
 }
 
 /**
+ * Returns `true` when `userPayload` represents an elevated widget-guest / anonymous run where
+ * `ElevatedFrom` preserves the original guest principal (M6).
+ */
+export function IsElevatedWidgetGuestPayload(userPayload: UserPayload | null | undefined): boolean {
+  return Boolean(userPayload?.ElevatedFrom);
+}
+
+/**
  * Builds an elevated {@link UserPayload} that runs subsequent agent work as `elevatedUser` while
- * preserving the guest's `sessionId` — so progress/streaming PubSub still routes to the guest's
- * live websocket, but all AI run-entity writes happen under the trusted server principal.
+ * preserving the guest's `sessionId` and original guest principal (`ElevatedFrom`) — so progress
+ * PubSub, conversation writes, action/tool execution, and memory isolation all stay bound to the
+ * guest principal while AI run-entity writes execute under the trusted server principal.
  */
 export function ElevateUserPayload(userPayload: UserPayload, elevatedUser: UserInfo): UserPayload {
+  if (!userPayload?.userRecord) {
+    throw new Error('Cannot elevate a widget-guest payload without a source guest userRecord.');
+  }
   return {
     ...userPayload,
     email: elevatedUser.Email,
@@ -190,7 +203,7 @@ async function loadWidgetById(
   const result = await rv.RunView<MJConversationWidgetInstanceEntity>(
     {
       EntityName: WIDGET_ENTITY,
-      ExtraFilter: `ID = '${widgetId.replace(/'/g, "''")}'`,
+      ExtraFilter: `ID = '${EscapeSQLString(widgetId)}'`,
       MaxRows: 1,
       SkipTotalRowCount: true,
       ResultType: 'entity_object',

@@ -4,14 +4,17 @@ import {
   CompositeKey,
   DatabaseProviderBase,
   RunInEntityTransaction,
+  RunView,
   ValidationErrorInfo,
   ValidationErrorType,
   WellKnownUserSource,
   type EntityDeleteOptions,
   type EntitySaveOptions,
+  type IEntityDataProvider,
+  type IMetadataProvider,
 } from '@memberjunction/core';
-import { NormalizeUUID, RegisterClass } from '@memberjunction/global';
-import { MJInboxAccountEntity } from '@memberjunction/core-entities';
+import { EscapeSQLString, NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { MJInboxAccountEntity, type MJUserConnectedAccountEntity } from '@memberjunction/core-entities';
 import { EnforceInboxZeroBypassDirectLoad } from '@memberjunction/core-entities-server';
 import {
   EnforceAgentInboxDirectLoad,
@@ -96,8 +99,30 @@ export class MJInboxAccountEntityServer extends MJInboxAccountEntity {
 
   public override async Save(options?: EntitySaveOptions): Promise<boolean> {
     await EnforceAgentInboxDirectWrite(this, 'MJ: Inbox Accounts');
+    const isServerAuthorized = IsInboxServerWriteAuthorized('MJ: Inbox Accounts', this.ContextCurrentUser);
+    const isAdmin = Boolean(this.ContextCurrentUser?.IsOwner);
+
+    if (!isServerAuthorized && !isAdmin) {
+      // Security (F-34 / M3 / M2 / L1): Guard CredentialID, AgentID, agent AddressOrHandle,
+      // and UserConnectedAccountID ownership for all non-System/non-Admin callers.
+      const securityViolation = this.checkClientAccountSecurityFields();
+      if (securityViolation) {
+        this.recordRefusal(this.IsSaved ? 'update' : 'create', securityViolation.FieldName, securityViolation.Message);
+        return false;
+      }
+      const connectedAccountViolation = await this.verifyConnectedAccountOwnershipIfNeeded();
+      if (connectedAccountViolation) {
+        this.recordRefusal(
+          this.IsSaved ? 'update' : 'create',
+          connectedAccountViolation.FieldName,
+          connectedAccountViolation.Message,
+        );
+        return false;
+      }
+    }
+
     const providerType = (this.ProviderToUse as { ProviderType?: string } | undefined)?.ProviderType;
-    if (providerType === 'Database' && !IsInboxServerWriteAuthorized('MJ: Inbox Accounts', this.ContextCurrentUser)) {
+    if (providerType === 'Database' && !isServerAuthorized) {
       const blocked = this.findForbiddenClientFieldMutations();
       if (blocked.length > 0) {
         const message = `Direct client mutation of server-managed MJ: Inbox Accounts field(s) is prohibited: ${blocked.join(', ')}.`;
@@ -212,6 +237,131 @@ export class MJInboxAccountEntityServer extends MJInboxAccountEntity {
     this.RegisterResultHistoryEntry(result);
   }
 
+  private readFieldString(fieldName: string): string {
+    const field =
+      typeof this.GetFieldByName === 'function' ? this.GetFieldByName(fieldName) : undefined;
+    if (field !== undefined) {
+      return typeof field.Value === 'string' ? field.Value.trim() : '';
+    }
+    const own = Object.getOwnPropertyDescriptor(this, fieldName);
+    if (own && typeof own.value === 'string') {
+      return own.value.trim();
+    }
+    return '';
+  }
+
+  private checkClientAccountSecurityFields(): { FieldName: string; Message: string } | null {
+    const getField = (name: string) =>
+      typeof this.GetFieldByName === 'function' ? this.GetFieldByName(name) : undefined;
+    const isChanged = (fieldName: string): boolean => {
+      const field = getField(fieldName);
+      if (!field?.Dirty) {
+        return false;
+      }
+      if (typeof field.OldValue === 'string' && typeof field.Value === 'string') {
+        return fieldName === 'AddressOrHandle'
+          ? field.OldValue.trim().toLowerCase() !== field.Value.trim().toLowerCase()
+          : !UUIDsEqual(field.OldValue, field.Value);
+      }
+      return (field.OldValue ?? null) !== (field.Value ?? null);
+    };
+
+    const credValue = this.readFieldString('CredentialID');
+    const accountScope = this.readFieldString('AccountScope');
+    if (!this.IsSaved) {
+      if (credValue) {
+        return {
+          FieldName: 'CredentialID',
+          Message: 'Direct client assignment of CredentialID on MJ: Inbox Accounts is prohibited.',
+        };
+      }
+    } else if (isChanged('CredentialID') || (accountScope === 'Personal' && credValue)) {
+      return {
+        FieldName: 'CredentialID',
+        Message: 'Direct client assignment or mutation of CredentialID on MJ: Inbox Accounts is prohibited.',
+      };
+    }
+
+    const agentValue = this.readFieldString('AgentID');
+    const priorAgentValue =
+      typeof getField('AgentID')?.OldValue === 'string' ? (getField('AgentID')!.OldValue as string).trim() : '';
+    if (!this.IsSaved) {
+      if (agentValue) {
+        return {
+          FieldName: 'AgentID',
+          Message: 'Direct client assignment of AgentID on MJ: Inbox Accounts is prohibited.',
+        };
+      }
+    } else if (isChanged('AgentID')) {
+      return {
+        FieldName: 'AgentID',
+        Message: 'Field AgentID on MJ: Inbox Accounts is server-managed and cannot be modified directly.',
+      };
+    }
+
+    if ((agentValue || priorAgentValue) && (!this.IsSaved || isChanged('AddressOrHandle'))) {
+      return {
+        FieldName: 'AddressOrHandle',
+        Message: 'Field AddressOrHandle on an Agent Inbox account is server-managed and cannot be modified directly.',
+      };
+    }
+
+    return null;
+  }
+
+  private async verifyConnectedAccountOwnershipIfNeeded(): Promise<{ FieldName: string; Message: string } | null> {
+    const ucaId = this.readFieldString('UserConnectedAccountID');
+    if (!ucaId) {
+      return null;
+    }
+    if (this.IsSaved) {
+      const ucaField =
+        typeof this.GetFieldByName === 'function' ? this.GetFieldByName('UserConnectedAccountID') : undefined;
+      if (!ucaField?.Dirty) {
+        return null;
+      }
+      if (
+        typeof ucaField.OldValue === 'string' &&
+        typeof ucaField.Value === 'string' &&
+        UUIDsEqual(ucaField.OldValue, ucaField.Value)
+      ) {
+        return null;
+      }
+    }
+
+    const opaqueError = {
+      FieldName: 'UserConnectedAccountID',
+      Message: 'Referenced UserConnectedAccountID does not belong to the account owner.',
+    };
+    const actor = this.ContextCurrentUser;
+    const expectedOwnerId = this.readFieldString('OwnerUserID') || (actor?.ID ?? '').trim();
+    if (!actor?.ID || !expectedOwnerId || !UUIDsEqual(expectedOwnerId, actor.ID)) {
+      return opaqueError;
+    }
+    const provider = this.ProviderToUse;
+    if (!isInboxAccountMetadataProvider(provider)) {
+      return opaqueError;
+    }
+    const queryUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? actor;
+    const rv = RunView.FromMetadataProvider(provider);
+    const ucaRes = await rv.RunView<Pick<MJUserConnectedAccountEntity, 'ID' | 'UserID'>>(
+      {
+        EntityName: 'MJ: User Connected Accounts',
+        Fields: ['ID', 'UserID'],
+        ExtraFilter: `ID = '${EscapeSQLString(ucaId)}'`,
+        MaxRows: 1,
+        BypassCache: true,
+        ResultType: 'simple',
+      },
+      queryUser,
+    );
+    const uca = ucaRes.Success ? ucaRes.Results?.[0] : undefined;
+    if (!uca || !uca.UserID || !UUIDsEqual(uca.UserID, expectedOwnerId)) {
+      return opaqueError;
+    }
+    return null;
+  }
+
   private findForbiddenClientFieldMutations(): string[] {
     if (typeof this.GetFieldByName !== 'function') {
       return [];
@@ -244,6 +394,12 @@ class InboxAccountInnerSaveFailedError extends Error {
     super('InboxAccount inner Save returned false');
     this.name = 'InboxAccountInnerSaveFailedError';
   }
+}
+
+function isInboxAccountMetadataProvider(
+  p: IEntityDataProvider | null | undefined,
+): p is IEntityDataProvider & IMetadataProvider {
+  return Boolean(p && typeof (p as { RunView?: unknown }).RunView === 'function');
 }
 
 const INBOX_ACCOUNT_PROVIDER_LOCKS = new WeakMap<object, Map<string, Promise<void>>>();

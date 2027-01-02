@@ -281,6 +281,13 @@ export class MJInboxThreadEntityServer extends MJInboxThreadEntity {
 
   public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
     await EnforceAgentInboxDirectWrite(this, 'MJ: Inbox Threads');
+    const legalHoldField =
+      typeof this.GetFieldByName === 'function' ? this.GetFieldByName('LegalHold') : undefined;
+    const isUnderLegalHold = Boolean(this.LegalHold || legalHoldField?.OldValue === true);
+    if (isUnderLegalHold) {
+      this.recordRefusal('delete', 'Cannot delete an Inbox thread while LegalHold is active.');
+      return false;
+    }
     const threadId = this.ID;
     const ownerUserId = this.OwnerUserID;
     // Capture ALL durable MessageIDs, attachment segment VectorIDs, and ContentItemIDs BEFORE delete (R1-H17, R2-H7).
@@ -935,12 +942,29 @@ export class MJInboxThreadEntityServer extends MJInboxThreadEntity {
     if (IsInboxServerWriteAuthorized('MJ: Inbox Threads', actor)) {
       return null;
     }
+    const isAdmin = Boolean(actor?.IsOwner);
 
     if (!this.IsSaved) {
       if (this.OwnerUserID && actor?.ID && !UUIDsEqual(this.OwnerUserID, actor.ID)) {
         return this.failField('OwnerUserID', 'Cannot create an Inbox thread owned by another user.');
       }
+      if (!isAdmin && this.LegalHold === true) {
+        return this.failField(
+          'LegalHold',
+          "Field 'LegalHold' on MJ: Inbox Threads is server-controlled and cannot be modified directly.",
+        );
+      }
       return null;
+    }
+
+    if (!isAdmin) {
+      const legalHoldField = this.GetFieldByName('LegalHold');
+      if (legalHoldField?.Dirty && !valuesEqual(legalHoldField.OldValue, legalHoldField.Value)) {
+        return this.failField(
+          'LegalHold',
+          "Field 'LegalHold' on MJ: Inbox Threads is server-controlled and cannot be modified directly.",
+        );
+      }
     }
 
     for (const fieldName of IMMUTABLE_IDENTITY_FIELDS) {
@@ -964,32 +988,29 @@ export class MJInboxThreadEntityServer extends MJInboxThreadEntity {
 
   /**
    * Async target integrity check for direct (outside server write scope) creates on
-   * `MJ: Inbox Threads`. Refuses creating threads on an `Org Shared` account (defense in
-   * depth alongside Create RLS) and fails closed if the target account cannot be verified.
+   * `MJ: Inbox Threads`. Requires the target account to exist, be non-`'Org Shared'`, and
+   * have `account.OwnerUserID === actor.ID` (`F-15` / `M4`). Returns a single uniform opaque
+   * error so callers cannot probe account UUID existence or `AccountScope`.
    */
   private async checkCreateTargetIntegrity(): Promise<ValidationErrorInfo | null> {
-    if (!this.AccountID) {
-      return this.failField('AccountID', 'AccountID is required when creating an Inbox thread.');
+    const opaqueError = 'Target Inbox account is not accessible for direct thread creation.';
+    const actor = this.ContextCurrentUser;
+    if (!this.AccountID || !actor?.ID) {
+      return this.failField('AccountID', opaqueError);
     }
     const provider = this.ProviderToUse;
     if (!isMetadataProvider(provider)) {
-      return this.failField(
-        'AccountID',
-        'Cannot verify target account without a metadata provider.',
-      );
+      return this.failField('AccountID', opaqueError);
     }
     const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
     if (!systemUser) {
-      return this.failField(
-        'AccountID',
-        'Cannot verify target account without system authorization context.',
-      );
+      return this.failField('AccountID', opaqueError);
     }
     const rv = RunView.FromMetadataProvider(provider);
-    const acctRes = await rv.RunView<Pick<MJInboxAccountEntity, 'ID' | 'AccountScope'>>(
+    const acctRes = await rv.RunView<Pick<MJInboxAccountEntity, 'ID' | 'AccountScope' | 'OwnerUserID'>>(
       {
         EntityName: 'MJ: Inbox Accounts',
-        Fields: ['ID', 'AccountScope'],
+        Fields: ['ID', 'AccountScope', 'OwnerUserID'],
         ExtraFilter: `ID = '${EscapeSQLString(this.AccountID)}'`,
         MaxRows: 1,
         BypassCache: true,
@@ -998,16 +1019,15 @@ export class MJInboxThreadEntityServer extends MJInboxThreadEntity {
       systemUser,
     );
     if (!acctRes.Success || acctRes.Results.length === 0) {
-      return this.failField(
-        'AccountID',
-        'Target Inbox account could not be verified for direct thread creation.',
-      );
+      return this.failField('AccountID', opaqueError);
     }
-    if (acctRes.Results[0].AccountScope === 'Org Shared') {
-      return this.failField(
-        'AccountID',
-        'Direct creation of MJ: Inbox Threads on an Org Shared account is forbidden; use authorized Inbox server operations.',
-      );
+    const account = acctRes.Results[0];
+    if (
+      account.AccountScope === 'Org Shared' ||
+      !account.OwnerUserID ||
+      !UUIDsEqual(account.OwnerUserID, actor.ID)
+    ) {
+      return this.failField('AccountID', opaqueError);
     }
     return null;
   }

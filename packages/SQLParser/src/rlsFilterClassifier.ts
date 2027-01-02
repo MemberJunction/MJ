@@ -1126,16 +1126,43 @@ export function RewriteFilterForNativeEnforcement(
 
         // 2. Rewrite outer target entity columns if requested (e.g. SQL Server inline TVF parameters `@Col`).
         const outerReplacements = options?.OuterColumnReplacements;
+        const replacedColSpans: Array<{ readonly Start: number; readonly End: number }> = [];
         if (outerReplacements && Object.keys(outerReplacements).length > 0) {
             for (const colRef of allColRefs) {
                 if (!isColumnBoundToOuterTarget(colRef, entity, catalogIndex, defaultSchema, platform)) continue;
                 const replacement = outerReplacements[colRef.Column.Value.toLowerCase()];
                 if (!replacement) continue;
+                const start = colRef.Span.Start - filterStartOffset;
+                const end = colRef.Span.End - filterStartOffset;
                 edits.push({
-                    Start: colRef.Span.Start - filterStartOffset,
-                    End: colRef.Span.End - filterStartOffset,
+                    Start: start,
+                    End: end,
                     Replacement: replacement,
                 });
+                replacedColSpans.push({ Start: start, End: end });
+            }
+        }
+
+        // 2b. On dialects that fold unquoted identifiers to lowercase (e.g., PostgreSQL),
+        //     unquoted uppercase or mixed-case column identifiers (such as `ID`, `AgentSessionID`,
+        //     `ConversationID`, `UserID`, `ExternalID`, or `s.ID` in filters authored without a
+        //     dialect PlatformVariant) fold to lowercase and fail native CREATE POLICY DDL with
+        //     `column "id" does not exist`. Quote unquoted mixed-case column references
+        //     deterministically using the parsed AST spans and the dialect's lexical rules.
+        if (dialect.Lexical.UnquotedIdentifierCase === 'lower') {
+            for (const colRef of allColRefs) {
+                const colStart = colRef.Column.Span.Start - filterStartOffset;
+                const colEnd = colRef.Column.Span.End - filterStartOffset;
+                if (colStart < 0 || colEnd > Substituted.length || colEnd <= colStart) continue;
+                if (replacedColSpans.some(span => colStart < span.End && colEnd > span.Start)) continue;
+                const rawToken = Substituted.slice(colStart, colEnd);
+                if (!rawToken.startsWith('"') && /[A-Z]/.test(colRef.Column.Value)) {
+                    edits.push({
+                        Start: colStart,
+                        End: colEnd,
+                        Replacement: quoteIdent(colRef.Column.Value, platform),
+                    });
+                }
             }
         }
     }

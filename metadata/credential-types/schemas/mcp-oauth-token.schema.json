@@ -12,6 +12,10 @@
     "refreshToken": {
       "type": "string",
       "description": "OAuth2 refresh token for obtaining new access tokens when the current one expires"
+    },
+    "ownerUserId": {
+      "type": "string",
+      "description": "Owning MJ User ID for user-delegated MCP OAuth tokens"
     }
   },
   "required": ["accessToken"],

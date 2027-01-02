@@ -466,7 +466,7 @@ describe('RLS Deterministic SQL Filter Classifier', () => {
             textOwnerEntity,
             textCatalog
         );
-        expect(textRewritePG.SQL).toBe(`LinkedEntityRecordID = NULLIF(current_setting('mj.user_id', true), '')`);
+        expect(textRewritePG.SQL).toBe(`"LinkedEntityRecordID" = NULLIF(current_setting('mj.user_id', true), '')`);
         expect(textRewritePG.SQL).not.toContain('::uuid');
 
         const textRewriteSS = RewriteFilterForNativeEnforcement(

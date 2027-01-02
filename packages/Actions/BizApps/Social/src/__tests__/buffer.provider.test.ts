@@ -85,7 +85,9 @@ vi.mock('@memberjunction/credentials', () => {
     CredentialEngine: {
       Instance: {
         Config: vi.fn(async () => undefined),
-        Credentials: [{ ID: 'cred-1', Name: 'Test Credential', IsActive: true }],
+        Credentials: [{ ID: 'cred-1', Name: 'Test Credential', IsActive: true, CredentialTypeID: 'type-buffer', CredentialType: 'Buffer' }],
+        CredentialTypes: [{ ID: 'type-buffer', Name: 'Buffer' }],
+        GetCredential: getCredential,
         getCredential,
       },
     },
@@ -96,6 +98,9 @@ vi.mock('@memberjunction/credentials', () => {
 vi.mock('@memberjunction/core', () => ({
   UserInfo: class UserInfo {},
   Metadata: vi.fn(),
+  EntityPermissionType: { Read: 'Read', Create: 'Create', Update: 'Update', Delete: 'Delete' },
+  IsAnonymousPrincipal: () => false,
+  IsOwnerOrSystemUser: () => true,
   LogStatus: vi.fn(),
   LogError: vi.fn(),
   RunView: vi.fn().mockImplementation(() => ({

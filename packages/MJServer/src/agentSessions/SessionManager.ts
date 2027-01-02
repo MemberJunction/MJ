@@ -1,5 +1,5 @@
-import { IMetadataProvider, UserInfo, LogError, LogStatus, LogWarning, RunView } from '@memberjunction/core';
-import { MJLruCache, NormalizeUUID } from '@memberjunction/global';
+import { IMetadataProvider, IsOwnerOrSystemUser, UserInfo, LogError, LogStatus, LogWarning, RunView } from '@memberjunction/core';
+import { MJLruCache, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     MJAIAgentSessionEntity,
     MJAIAgentSessionChannelEntity,
@@ -123,6 +123,12 @@ const DROPPED_NOTE_PREVIEW_CHARS = 80;
  */
 const inFlightSessionCloses = new Map<string, Promise<boolean>>();
 
+/** Optional controls for {@link SessionManager.CloseSession}. */
+export interface CloseSessionOptions {
+    /** When true, skips generating a returning-visitor recap note (e.g. when ownership verification failed). */
+    skipRecap?: boolean;
+}
+
 /**
  * Server-side lifecycle manager for `AIAgentSession` **records** (not the media/socket transport —
  * that arrives in P5). Stateless with respect to the caller: every method takes the request's
@@ -209,8 +215,13 @@ export class SessionManager {
         provider: IMetadataProvider,
     ): Promise<MJAIAgentSessionEntity> {
         await this.assertCanRun(input.agentID, contextUser);
-        if (input.conversationID && contextUser.IsMagicLinkAnonymous && !input.conversationOwnershipVerified) {
-            await this.assertAnonymousOwnsConversation(input.conversationID, contextUser, provider);
+        // F-03: Validate conversationID and lastSessionID ownership for ALL non-system callers
+        // (named users as well as anonymous/widget guests), not only IsMagicLinkAnonymous.
+        if (input.conversationID && !input.conversationOwnershipVerified) {
+            await this.assertCallerOwnsConversation(input.conversationID, contextUser, provider);
+        }
+        if (input.lastSessionID) {
+            await this.assertCallerOwnsLastSession(input.lastSessionID, contextUser, provider);
         }
 
         const conversationID = input.conversationID
@@ -250,13 +261,14 @@ export class SessionManager {
         provider: IMetadataProvider,
         closeReason: SessionCloseReason = 'Explicit',
         preloadedChannels?: MJAIAgentSessionChannelEntity[],
+        closeOptions?: CloseSessionOptions,
     ): Promise<boolean> {
         const key = NormalizeUUID(agentSessionID);
         const inFlight = inFlightSessionCloses.get(key);
         if (inFlight) {
             return inFlight;
         }
-        const close = this.closeSessionOnce(agentSessionID, contextUser, provider, closeReason, preloadedChannels);
+        const close = this.closeSessionOnce(agentSessionID, contextUser, provider, closeReason, preloadedChannels, closeOptions);
         inFlightSessionCloses.set(key, close);
         try {
             return await close;
@@ -272,6 +284,7 @@ export class SessionManager {
         provider: IMetadataProvider,
         closeReason: SessionCloseReason,
         preloadedChannels: MJAIAgentSessionChannelEntity[] | undefined,
+        closeOptions?: CloseSessionOptions,
     ): Promise<boolean> {
         const session = await this.loadSession(agentSessionID, contextUser, provider);
         if (!session) {
@@ -307,8 +320,13 @@ export class SessionManager {
         await this.notifyChannelPluginsSessionClosed(agentSessionID, verifiedReason);
         // Returning-visitor recap (RV2): if this session's conversation is returning-visitor-enabled,
         // summarize it into an Active memory note so the visitor's next session opens with prior context.
-        // Best-effort + no-op for non-returning-visitor conversations; never blocks teardown.
-        await WriteReturningVisitorRecap(session.ConversationID, session.AgentID, contextUser, provider);
+        // F-03: Thread session.UserID as ExpectedOwnerUserId (and honor closeOptions.skipRecap) so a
+        // system-user close can never summarize another user's private conversation.
+        if (!closeOptions?.skipRecap) {
+            await WriteReturningVisitorRecap(session.ConversationID, session.AgentID, contextUser, provider, undefined, {
+                ExpectedOwnerUserId: session.UserID,
+            });
+        }
         return true;
     }
 
@@ -588,6 +606,63 @@ export class SessionManager {
     }
 
     // ----- internals -------------------------------------------------------------------------
+
+    /**
+     * F-03: Throws {@link SessionAuthorizationError} unless the non-system caller owns the conversation
+     * it wants to bind a new session to.
+     * - Anonymous callers must match the conversation's `ExternalID` against their scope identity.
+     * - Named callers must load the conversation through their own RLS and match `conversation.UserID === contextUser.ID`
+     *   (plus `ExternalID === scopeIdentity` when the named caller carries a resource scope).
+     */
+    private async assertCallerOwnsConversation(conversationID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<void> {
+        if (IsOwnerOrSystemUser(contextUser)) {
+            return;
+        }
+        if (contextUser.IsMagicLinkAnonymous) {
+            await this.assertAnonymousOwnsConversation(conversationID, contextUser, provider);
+            return;
+        }
+        const conversation = await provider.GetEntityObject<MJConversationEntity>(CONVERSATION_ENTITY, contextUser);
+        const loaded = await conversation.Load(conversationID);
+        const scopeIdentity = ResolveSessionScopeIdentity(contextUser);
+        const ownerMatches = Boolean(conversation.UserID && UUIDsEqual(conversation.UserID, contextUser.ID));
+        const scopeMatches = !scopeIdentity || conversation.ExternalID === scopeIdentity;
+        if (!loaded || !ownerMatches || !scopeMatches) {
+            LogError(
+                `SessionManager.CreateSession: refused user ${contextUser.ID} binding a session to conversation ${conversationID} (${loaded ? 'not owned by caller' : 'not readable'}).`
+            );
+            throw new SessionAuthorizationError('Not authorized to start a session on this conversation.');
+        }
+    }
+
+    /**
+     * F-03: Throws {@link SessionAuthorizationError} unless the non-system caller owns the prior
+     * session named by `lastSessionID` (and, for anonymous/scoped callers, owns its conversation scope).
+     */
+    private async assertCallerOwnsLastSession(lastSessionID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<void> {
+        if (IsOwnerOrSystemUser(contextUser)) {
+            return;
+        }
+        const priorSession = await provider.GetEntityObject<MJAIAgentSessionEntity>(SESSION_ENTITY, contextUser);
+        const loaded = await priorSession.Load(lastSessionID);
+        const ownerMatches = Boolean(priorSession.UserID && UUIDsEqual(priorSession.UserID, contextUser.ID));
+        if (!loaded || !ownerMatches) {
+            LogError(
+                `SessionManager.CreateSession: refused user ${contextUser.ID} chaining lastSessionID ${lastSessionID} (${loaded ? 'not owned by caller' : 'not readable'}).`
+            );
+            throw new SessionAuthorizationError('Not authorized to resume from this prior session.');
+        }
+        const scopeIdentity = ResolveSessionScopeIdentity(contextUser);
+        if (contextUser.IsMagicLinkAnonymous || scopeIdentity) {
+            if (!priorSession.ConversationID) {
+                LogError(
+                    `SessionManager.CreateSession: refused scoped/anonymous user ${contextUser.ID} chaining lastSessionID ${lastSessionID} without a conversation scope.`
+                );
+                throw new SessionAuthorizationError('Not authorized to resume from this prior session.');
+            }
+            await this.assertCallerOwnsConversation(priorSession.ConversationID, contextUser, provider);
+        }
+    }
 
     /**
      * Throws {@link SessionAuthorizationError} unless the anonymous caller owns the conversation it wants to bind a

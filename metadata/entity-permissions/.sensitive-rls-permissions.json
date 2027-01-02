@@ -431,7 +431,8 @@
       "CanRead": true,
       "CanCreate": false,
       "CanUpdate": false,
-      "CanDelete": false
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Feedback Reviewer: Rated Conversation Detail Ratings"
     },
     "primaryKey": {
       "ID": "F02F5853-E03A-4E62-9356-0E28DD5D2CFA"

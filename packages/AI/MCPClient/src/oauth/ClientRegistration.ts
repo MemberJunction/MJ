@@ -8,7 +8,7 @@
  */
 
 import { Metadata, RunView, UserInfo, LogError, LogStatus, BaseEntity, CompositeKey, IMetadataProvider } from '@memberjunction/core';
-import { DescribeTokenEndpointFailure } from '@memberjunction/global';
+import { DescribeTokenEndpointFailure, EscapeSQLString, IsValidUUID } from '@memberjunction/global';
 import type {
     AuthServerMetadata,
     DCRRequest,
@@ -16,6 +16,14 @@ import type {
     OAuthClientRegistration,
     OAuthClientRegistrationStatus
 } from './types.js';
+import { SafeOAuthHttpFetch } from './SafeOAuthHttpFetch.js';
+
+function assertValidUuid(value: string, argName: string): string {
+    if (typeof value !== 'string' || !IsValidUUID(value)) {
+        throw new Error(`${argName} must be a valid UUID`);
+    }
+    return EscapeSQLString(value);
+}
 
 /** Entity name for OAuth client registrations */
 const ENTITY_OAUTH_CLIENT_REGISTRATIONS = 'MJ: O Auth Client Registrations';
@@ -202,8 +210,8 @@ export class ClientRegistration {
             scope: options.scopes
         };
 
-        // Send DCR request
-        const response = await fetch(metadata.registration_endpoint, {
+        // Send DCR request through SSRF-safe HTTP fetch
+        const response = await SafeOAuthHttpFetch(metadata.registration_endpoint, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -338,6 +346,7 @@ export class ClientRegistration {
         contextUser: UserInfo
     ): Promise<OAuthClientRegistration | null> {
         try {
+            const safeConnectionId = assertValidUuid(connectionId, 'connectionId');
             const rv = new RunView();
             const result = await rv.RunView<{
                 ID: string;
@@ -358,7 +367,7 @@ export class ClientRegistration {
                 RegistrationResponse: string;
             }>({
                 EntityName: ENTITY_OAUTH_CLIENT_REGISTRATIONS,
-                ExtraFilter: `MCPServerConnectionID='${connectionId}' AND IssuerURL='${issuer.replace(/'/g, "''")}'`,
+                ExtraFilter: `MCPServerConnectionID='${safeConnectionId}' AND IssuerURL='${EscapeSQLString(issuer)}'`,
                 ResultType: 'simple'
             }, contextUser);
 
@@ -400,13 +409,14 @@ export class ClientRegistration {
         provider?: IMetadataProvider
     ): Promise<OAuthClientRegistration> {
         try {
+            const safeConnectionId = assertValidUuid(registration.connectionId, 'connectionId');
             const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
             const rv = RunView.FromMetadataProvider(md);
 
             // Check for existing record
             const existing = await rv.RunView<{ ID: string }>({
                 EntityName: ENTITY_OAUTH_CLIENT_REGISTRATIONS,
-                ExtraFilter: `MCPServerConnectionID='${registration.connectionId}'`,
+                ExtraFilter: `MCPServerConnectionID='${safeConnectionId}'`,
                 Fields: ['ID'],
                 ResultType: 'simple'
             }, contextUser);

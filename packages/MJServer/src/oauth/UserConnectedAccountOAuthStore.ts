@@ -124,6 +124,7 @@ export interface IUserConnectedAccountOAuthStore {
             TypeId?: string | null;
             TypeName?: string | null;
             AccountId?: string | null;
+            ActingUser?: UserInfo | null;
             RevokeAtProvider?: ConnectedAccountProviderRevoker | null;
         }
     ): Promise<{ DisconnectedCount: number; PurgedTokenCount: number; RevocationHandledByStore?: boolean }>;
@@ -674,16 +675,24 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
             TypeId?: string | null;
             TypeName?: string | null;
             AccountId?: string | null;
+            ActingUser?: UserInfo | null;
             RevokeAtProvider?: ConnectedAccountProviderRevoker | null;
         }
     ): Promise<{ DisconnectedCount: number; PurgedTokenCount: number; RevocationHandledByStore?: boolean }> {
         if (!userId?.trim()) {
             throw new Error('Authenticated user ID is required to disconnect an account.');
         }
-        if (options.AccountId && !IsValidUUID(options.AccountId)) {
+        const accountId = options.AccountId?.trim() || null;
+        const typeId = options.TypeId?.trim() || null;
+        const typeName = options.TypeName?.trim() || null;
+
+        if (accountId && !IsValidUUID(accountId)) {
             throw new ConnectedAccountOAuthError(400, 'invalid_request', 'AccountId must be a valid UUID.');
         }
-        if (!options.AccountId && !options.TypeId && !options.TypeName) {
+        if (typeId && !IsValidUUID(typeId)) {
+            throw new ConnectedAccountOAuthError(400, 'invalid_request', 'TypeId must be a valid UUID.');
+        }
+        if (!accountId && !typeId && !typeName) {
             throw new ConnectedAccountOAuthError(
                 400,
                 'invalid_request',
@@ -693,14 +702,40 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
 
         const systemUser = await this.resolveSystemUser();
         const md = this.resolveMetadataProvider(systemUser);
-        const result = await DisconnectUserConnectedAccounts(md, systemUser, {
+        const actingUser = options.ActingUser ?? systemUser;
+        const isSystemActing =
+            WellKnownUserSource.Instance.IsSystemUser(actingUser) || UUIDsEqual(actingUser.ID, systemUser.ID);
+        if (!isSystemActing && !UUIDsEqual(actingUser.ID, userId)) {
+            throw new ConnectedAccountOAuthError(
+                403,
+                'forbidden',
+                'You can only disconnect your own connected accounts.'
+            );
+        }
+
+        // H1 defense-in-depth: when disconnecting by specific AccountId, strictly verify BOTH
+        // UserID ownership AND TypeID/Type match BEFORE calling DisconnectUserConnectedAccounts
+        // (and BEFORE any upstream token revocation can execute).
+        if (accountId) {
+            await this.assertOwnedAccountForDisconnect(md, systemUser, {
+                UserId: userId,
+                AccountId: accountId,
+                TypeId: typeId,
+                TypeName: typeName,
+            });
+        }
+
+        const result = await DisconnectUserConnectedAccounts(md, actingUser, {
             UserID: userId,
-            ConnectedAccountID: options.AccountId?.trim() || undefined,
-            TypeID: options.TypeId?.trim() || undefined,
-            Type: options.TypeName?.trim() || undefined,
+            ConnectedAccountID: accountId || undefined,
+            TypeID: typeId || undefined,
+            Type: typeName || undefined,
             RevokeAtProvider: options.RevokeAtProvider,
         });
         if (!result.Success) {
+            if (result.ErrorMessage && /not found|access denied/i.test(result.ErrorMessage)) {
+                throw new ConnectedAccountOAuthError(404, 'not_found', result.ErrorMessage);
+            }
             throw new Error(result.ErrorMessage ?? 'Failed to disconnect connected account.');
         }
         return {
@@ -708,6 +743,60 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
             PurgedTokenCount: result.PurgedTokenCount,
             RevocationHandledByStore: true,
         };
+    }
+
+    /**
+     * Verifies that `target.AccountId` exists, belongs to `target.UserId`, and matches the
+     * requested `TypeId` / `TypeName`. Throws an opaque 404 on any mismatch.
+     */
+    private async assertOwnedAccountForDisconnect(
+        md: IMetadataProvider,
+        systemUser: UserInfo,
+        target: {
+            UserId: string;
+            AccountId: string;
+            TypeId: string | null;
+            TypeName: string | null;
+        }
+    ): Promise<void> {
+        const rv = RunView.FromMetadataProvider(md);
+        const filters = [
+            `ID='${EscapeSQLString(target.AccountId)}'`,
+            `UserID='${EscapeSQLString(target.UserId)}'`,
+        ];
+        if (target.TypeId) {
+            filters.push(`TypeID='${EscapeSQLString(target.TypeId)}'`);
+        } else if (target.TypeName) {
+            filters.push(`Type='${EscapeSQLString(target.TypeName)}'`);
+        }
+
+        const lookup = await rv.RunView<MJUserConnectedAccountEntity>(
+            {
+                EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
+                ExtraFilter: filters.join(' AND '),
+                MaxRows: 1,
+                ResultType: 'entity_object',
+            },
+            systemUser
+        );
+        if (!lookup.Success) {
+            throw new Error(`Failed to verify connected account ownership: ${lookup.ErrorMessage}`);
+        }
+        const match = lookup.Results[0];
+        if (
+            !match ||
+            !UUIDsEqual(match.UserID, target.UserId) ||
+            (target.TypeId && !UUIDsEqual(match.TypeID, target.TypeId)) ||
+            (!target.TypeId &&
+                target.TypeName &&
+                (match.Type ?? '').trim().toLowerCase() !== target.TypeName.trim().toLowerCase())
+        ) {
+            throw new ConnectedAccountOAuthError(
+                404,
+                'not_found',
+                'Connected account not found or access denied.'
+            );
+        }
     }
 
     public async DisconnectUserProvider(
@@ -1023,9 +1112,13 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
                 return [];
             }
             filters.push(`ID='${EscapeSQLString(opts.AccountId)}'`);
-        } else if (opts.TypeId) {
+        }
+        if (opts.TypeId) {
+            if (!IsValidUUID(opts.TypeId)) {
+                return [];
+            }
             filters.push(`TypeID='${EscapeSQLString(opts.TypeId)}'`);
-        } else if (opts.ProviderName) {
+        } else if (!opts.AccountId && opts.ProviderName) {
             const resolvedType = await this.ResolveAccountType(opts.ProviderName);
             if (resolvedType) {
                 filters.push(`TypeID='${EscapeSQLString(resolvedType.ID)}'`);
@@ -1048,6 +1141,9 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
         const tokens: Array<{ AccessToken?: string | null; RefreshToken?: string | null }> = [];
         for (const account of acctRes.Results) {
             if (!UUIDsEqual(account.UserID, userId)) {
+                continue;
+            }
+            if (opts.TypeId && !UUIDsEqual(account.TypeID, opts.TypeId)) {
                 continue;
             }
             const tokenRes = await rv.RunView<MJUserConnectedAccountTokenEntity>(

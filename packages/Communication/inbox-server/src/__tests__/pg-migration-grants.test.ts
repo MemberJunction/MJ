@@ -667,9 +667,10 @@ describe('PostgreSQL & SQL Server Inbox migration role grants & guarded outbox s
     const ssFinal = replaySqlServerGrants(ssMigrations, allInboxTargetObjects());
     const pgFinal = replayPostgresGrants(pgMigrations, allInboxTargetObjects());
 
-    // R2-L03: Assert BOTH SQL Server and PostgreSQL positive AND negative grants on EVERY guarded Inbox procedure
-    // (outbox + all 7 background sync lease/bookkeeping/reauth/config stored procedures)!
-    for (const procName of ALL_GUARDED_INBOX_PROCS) {
+    // F-19: User-callable outbox procs remain cdp_UI-only (with SESSION_CONTEXT / current_setting
+    // ownership enforcement), while all 10 server-internal sync/reauth procs have EXECUTE revoked
+    // from cdp_UI, cdp_Developer, and cdp_Integration on BOTH SQL Server and PostgreSQL.
+    for (const procName of GUARDED_OUTBOX_PROCS) {
       const ssPriv = ssFinal.get(procName)!;
       expect(ssPriv.execute.has('cdp_UI'), `SS ${procName} must grant EXECUTE to cdp_UI`).toBe(true);
       expect(ssPriv.execute.has('cdp_Developer'), `SS ${procName} must revoke EXECUTE from cdp_Developer`).toBe(false);
@@ -677,6 +678,18 @@ describe('PostgreSQL & SQL Server Inbox migration role grants & guarded outbox s
 
       const pgPriv = pgFinal.get(procName)!;
       expect(pgPriv.execute.has('cdp_UI'), `PG ${procName} must grant EXECUTE to cdp_UI`).toBe(true);
+      expect(pgPriv.execute.has('cdp_Developer'), `PG ${procName} must revoke EXECUTE from cdp_Developer`).toBe(false);
+      expect(pgPriv.execute.has('cdp_Integration'), `PG ${procName} must revoke EXECUTE from cdp_Integration`).toBe(false);
+    }
+
+    for (const procName of GUARDED_SYNC_LEASE_PROCS) {
+      const ssPriv = ssFinal.get(procName)!;
+      expect(ssPriv.execute.has('cdp_UI'), `SS ${procName} must revoke EXECUTE from cdp_UI (F-19)`).toBe(false);
+      expect(ssPriv.execute.has('cdp_Developer'), `SS ${procName} must revoke EXECUTE from cdp_Developer`).toBe(false);
+      expect(ssPriv.execute.has('cdp_Integration'), `SS ${procName} must revoke EXECUTE from cdp_Integration`).toBe(false);
+
+      const pgPriv = pgFinal.get(procName)!;
+      expect(pgPriv.execute.has('cdp_UI'), `PG ${procName} must revoke EXECUTE from cdp_UI (F-19)`).toBe(false);
       expect(pgPriv.execute.has('cdp_Developer'), `PG ${procName} must revoke EXECUTE from cdp_Developer`).toBe(false);
       expect(pgPriv.execute.has('cdp_Integration'), `PG ${procName} must revoke EXECUTE from cdp_Integration`).toBe(false);
     }
@@ -756,12 +769,14 @@ describe('PostgreSQL & SQL Server Inbox migration role grants & guarded outbox s
         ).toBe(true);
       }
       if (currentName >= 'V202612310005') {
+        // F-19: From V202701020800 onward, server-internal sync/reauth sprocs revoke cdp_UI EXECUTE.
+        const expectUiOnSyncProcs = currentName < 'V202701020800';
         for (const procName of GUARDED_SYNC_LEASE_PROCS) {
           const priv = stateAfter.get(procName);
           expect(
             priv?.execute.has('cdp_UI'),
-            `Migration ${currentName} dropped cdp_UI EXECUTE on ${procName}`,
-          ).toBe(true);
+            `Migration ${currentName} unexpected cdp_UI EXECUTE on ${procName}`,
+          ).toBe(expectUiOnSyncProcs);
           expect(
             priv?.execute.has('cdp_Developer'),
             `Migration ${currentName} granted cdp_Developer EXECUTE on ${procName}`,

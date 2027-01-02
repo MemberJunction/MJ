@@ -45,8 +45,8 @@ import {
   ViewPropertyValues,
   WellKnownUserSource,
 } from '@memberjunction/core';
-import { ArtifactPermissionEngine, MJAuditLogEntity, MJErrorLogEntity, MJUserViewEntityExtended, UserViewEngine, type MJConversationEntity } from '@memberjunction/core-entities';
-import { IsValidUUID } from '@memberjunction/global';
+import { ArtifactPermissionEngine, MJAuditLogEntity, MJErrorLogEntity, MJUserViewEntityExtended, ResourcePermissionEngine, UserViewEngine, type MJConversationEntity } from '@memberjunction/core-entities';
+import { IsValidUUID, UUIDSet } from '@memberjunction/global';
 
 /**
  * Extended RunViewResult carrying a non-enumerable reference to the resolved view entity
@@ -1173,18 +1173,179 @@ export class ResolverBase {
   }
 
   /**
+   * The 5 baseline seeded system relationship views permitted by `UI: Own or Shared User Views`.
+   */
+  private static readonly SEEDED_SYSTEM_USER_VIEW_IDS = new UUIDSet([
+    '20B0CCEC-6A37-EF11-86D4-000D3A4E707E',
+    '3CB0CCEC-6A37-EF11-86D4-000D3A4E707E',
+    '56B0CCEC-6A37-EF11-86D4-000D3A4E707E',
+    '78B0CCEC-6A37-EF11-86D4-000D3A4E707E',
+    '9CB0CCEC-6A37-EF11-86D4-000D3A4E707E',
+  ]);
+
+  /**
+   * Evaluates per-caller authorization to read/run a saved `MJ: User Views` record (M10).
+   * Never mutates the shared cached entity instance (`UserViewEngine` loads as System user).
+   * Allows: System user, sysadmin Owner/System role, view owner (`UserID`), baseline seeded system
+   * views, shared views (`IsShared === true`), or an explicit `CanUserView` / `ResourcePermissionEngine`
+   * grant to `contextUser`. Fails closed when `contextUser` is missing or none of the above holds.
+   */
+  protected IsUserAuthorizedToViewSavedView(
+    view: MJUserViewEntityExtended | null | undefined,
+    contextUser?: UserInfo,
+    isSystemUser = false,
+  ): boolean {
+    if (!view) {
+      return false;
+    }
+    if (isSystemUser || (contextUser && WellKnownUserSource.Instance.IsSystemUser(contextUser))) {
+      return true;
+    }
+    if (!contextUser?.ID) {
+      return false;
+    }
+    if (
+      contextUser.Type?.trim().toLowerCase() === 'owner' ||
+      contextUser.UserRoles?.some((r) => r.Role?.trim().toLowerCase() === 'system')
+    ) {
+      return true;
+    }
+    if (view.UserID && UUIDsEqual(view.UserID, contextUser.ID)) {
+      return true;
+    }
+    if (view.ID && ResolverBase.SEEDED_SYSTEM_USER_VIEW_IDS.Has(view.ID)) {
+      return true;
+    }
+    if (view.IsShared === true) {
+      return true;
+    }
+    if (typeof view.CanUserView === 'function') {
+      try {
+        if (view.CanUserView(contextUser)) {
+          return true;
+        }
+      } catch {
+        // Fall through to ResourcePermissionEngine lookup if entity metadata isn't hydrated
+      }
+    }
+    return this.getUserViewResourcePermissionLevel(view, contextUser) !== null;
+  }
+
+  /**
+   * Evaluates per-caller authorization to persist run results (`SaveViewResults: true`) against a
+   * saved `MJ: User Views` record (M10). Requires view ownership, System/Owner role, or `Edit`/`Owner`
+   * resource permission — preventing read-only viewers from mutating another user's view run history.
+   */
+  protected IsUserAuthorizedToSaveViewResults(
+    view: MJUserViewEntityExtended | null | undefined,
+    contextUser?: UserInfo,
+    isSystemUser = false,
+  ): boolean {
+    if (!view) {
+      return false;
+    }
+    if (isSystemUser || (contextUser && WellKnownUserSource.Instance.IsSystemUser(contextUser))) {
+      return true;
+    }
+    if (!contextUser?.ID) {
+      return false;
+    }
+    if (view.UserID && UUIDsEqual(view.UserID, contextUser.ID)) {
+      return true;
+    }
+    if (
+      contextUser.Type?.trim().toLowerCase() === 'owner' ||
+      contextUser.UserRoles?.some((r) => r.Role?.trim().toLowerCase() === 'system')
+    ) {
+      return true;
+    }
+    const permLevel = this.getUserViewResourcePermissionLevel(view, contextUser);
+    return permLevel === 'Edit' || permLevel === 'Owner';
+  }
+
+  private getUserViewResourcePermissionLevel(
+    view: MJUserViewEntityExtended,
+    contextUser: UserInfo,
+  ): 'View' | 'Edit' | 'Owner' | null {
+    if (!view.ID) {
+      return null;
+    }
+    try {
+      const resourceTypes = ResourcePermissionEngine.Instance.ResourceTypes;
+      const userViewsType = Array.isArray(resourceTypes)
+        ? resourceTypes.find((rt) => rt.Entity === 'MJ: User Views')
+        : undefined;
+      if (!userViewsType) {
+        return null;
+      }
+      return ResourcePermissionEngine.Instance.GetUserResourcePermissionLevel(
+        userViewsType.ID,
+        view.ID,
+        contextUser,
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Picks the best authorized view from candidate views matching a name:
+   * caller's own view first, then shared/granted views. Never returns another user's private view.
+   */
+  private selectAuthorizedViewByName(
+    candidates: readonly MJUserViewEntityExtended[],
+    contextUser?: UserInfo,
+    isSystemUser = false,
+  ): MJUserViewEntityExtended | null {
+    const authorized = candidates.filter((v) =>
+      this.IsUserAuthorizedToViewSavedView(v, contextUser, isSystemUser)
+    );
+    if (authorized.length === 0) {
+      return null;
+    }
+    if (contextUser?.ID) {
+      const owned = authorized.find((v) => v.UserID && UUIDsEqual(v.UserID, contextUser.ID));
+      if (owned) {
+        return owned;
+      }
+    }
+    return authorized[0];
+  }
+
+  /**
    * Resolves a User View by name, consulting the in-memory {@link UserViewEngine} cache first
-   * and falling back to a database `RunView` only on a cache miss.
+   * and falling back to a database `RunView` only on a cache miss. Enforces per-caller view
+   * authorization (M10), preferring the caller's own view before shared/granted views and never
+   * returning another user's private view.
    */
   protected async resolveUserViewByName(
     viewName: string,
     provider: DatabaseProviderBase,
     contextUser?: UserInfo,
+    isSystemUser = false,
   ): Promise<MJUserViewEntityExtended | null> {
     if (UserViewEngine.Instance.Loaded) {
-      const cached = UserViewEngine.Instance.GetViewByName(viewName);
-      if (cached) {
-        return cached;
+      const normalizedTarget = viewName.trim().toLowerCase();
+      let allViews: MJUserViewEntityExtended[] = [];
+      try {
+        const candidateList = UserViewEngine.Instance.AllViews;
+        if (Array.isArray(candidateList)) {
+          allViews = candidateList;
+        }
+      } catch {
+        // Permission-constrained or unpopulated engine — fall through to single-item lookup
+      }
+      const cachedMatches = allViews.filter(
+        (v) => typeof v.Name === 'string' && v.Name.trim().toLowerCase() === normalizedTarget
+      );
+      if (cachedMatches.length > 0) {
+        return this.selectAuthorizedViewByName(cachedMatches, contextUser, isSystemUser);
+      }
+      if (allViews.length === 0) {
+        const cached = UserViewEngine.Instance.GetViewByName(viewName);
+        if (cached) {
+          return this.IsUserAuthorizedToViewSavedView(cached, contextUser, isSystemUser) ? cached : null;
+        }
       }
     }
     const rv = provider as unknown as IRunViewProvider;
@@ -1194,29 +1355,34 @@ export class ResolverBase {
       ExtraFilter: "Name='" + EscapeSQLString(viewName) + "'",
     }, contextUser);
     if (result && result.Success && result.Results.length > 0) {
-      return result.Results[0];
+      return this.selectAuthorizedViewByName(result.Results, contextUser, isSystemUser);
     }
     return null;
   }
 
   /**
    * Resolves a User View by ID, consulting the in-memory {@link UserViewEngine} cache first
-   * and falling back to an entity `Load()` only on a cache miss.
+   * and falling back to an entity `Load()` only on a cache miss. Enforces per-caller view
+   * authorization (M10) so cached views owned privately by another user are never executed.
    */
   protected async resolveUserViewByID(
     viewID: string,
     provider: DatabaseProviderBase,
     contextUser?: UserInfo,
+    isSystemUser = false,
   ): Promise<MJUserViewEntityExtended | null> {
     if (UserViewEngine.Instance.Loaded) {
       const cached = UserViewEngine.Instance.GetViewById(viewID);
       if (cached) {
-        return cached;
+        return this.IsUserAuthorizedToViewSavedView(cached, contextUser, isSystemUser) ? cached : null;
       }
     }
     const viewInfo = await provider.GetEntityObject<MJUserViewEntityExtended>('MJ: User Views', contextUser);
-    await viewInfo.Load(viewID);
-    return viewInfo;
+    const loaded = await viewInfo.Load(viewID);
+    if (!loaded) {
+      return null;
+    }
+    return this.IsUserAuthorizedToViewSavedView(viewInfo, contextUser, isSystemUser) ? viewInfo : null;
   }
 
   async RunViewByNameGeneric(viewInput: RunViewByNameInput, provider: DatabaseProviderBase, userPayload: UserPayload, pubSub: PubSubEngine, prepareWire = false) {
@@ -1226,7 +1392,13 @@ export class ResolverBase {
         LogStatus(`[ResolverBase] RunViewByNameGeneric received aggregates: viewName=${viewInput.ViewName}, aggregateCount=${viewInput.Aggregates.length}, aggregates=${JSON.stringify(viewInput.Aggregates.map(a => ({ expression: a.expression, alias: a.alias })))}`);
       }
 
-      const viewInfo = await this.resolveUserViewByName(viewInput.ViewName, provider, userPayload.userRecord);
+      const contextUser = this.GetUserFromPayload(userPayload);
+      const viewInfo = await this.resolveUserViewByName(
+        viewInput.ViewName,
+        provider,
+        contextUser,
+        userPayload?.isSystemUser === true,
+      );
       if (viewInfo) {
         return this.RunViewGenericInternal(
           provider,
@@ -1262,7 +1434,7 @@ export class ResolverBase {
         );
       }
       else {
-        LogError(`RunViewByNameGeneric: View ${viewInput.ViewName} not found or no results returned`);
+        LogError(`RunViewByNameGeneric: View ${viewInput.ViewName} not found or access denied`);
         return null;
       }
     } catch (err) {
@@ -1279,7 +1451,12 @@ export class ResolverBase {
       }
 
       const contextUser = this.GetUserFromPayload(userPayload);
-      const viewInfo = await this.resolveUserViewByID(viewInput.ViewID, provider, contextUser);
+      const viewInfo = await this.resolveUserViewByID(
+        viewInput.ViewID,
+        provider,
+        contextUser,
+        userPayload?.isSystemUser === true,
+      );
       if (!viewInfo) {
         return null;
       }
@@ -1406,26 +1583,29 @@ export class ResolverBase {
       try {
         let viewInfo: MJUserViewEntityExtended | null = null;
 
+        const isSystemCaller = userPayload?.isSystemUser === true;
         if (viewInput.ViewName) {
-          viewInfo = await this.resolveUserViewByName(viewInput.ViewName, provider, userPayload.userRecord);
-          if (viewInfo) {
-            if (viewInput.EntityName && viewInput.EntityName.trim().toLowerCase() !== (viewInfo.Entity ?? '').trim().toLowerCase()) {
-              throw new Error(
-                `EntityName '${viewInput.EntityName}' does not match resolved User View entity '${viewInfo.Entity}'`
-              );
-            }
-            viewInput.EntityName = viewInfo.Entity;
+          viewInfo = await this.resolveUserViewByName(viewInput.ViewName, provider, contextUser, isSystemCaller);
+          if (!viewInfo) {
+            throw new Error(`View '${viewInput.ViewName}' not found or access denied`);
           }
+          if (viewInput.EntityName && viewInput.EntityName.trim().toLowerCase() !== (viewInfo.Entity ?? '').trim().toLowerCase()) {
+            throw new Error(
+              `EntityName '${viewInput.EntityName}' does not match resolved User View entity '${viewInfo.Entity}'`
+            );
+          }
+          viewInput.EntityName = viewInfo.Entity;
         } else if (viewInput.ViewID) {
-          viewInfo = await this.resolveUserViewByID(viewInput.ViewID, provider, contextUser);
-          if (viewInfo) {
-            if (viewInput.EntityName && viewInput.EntityName.trim().toLowerCase() !== (viewInfo.Entity ?? '').trim().toLowerCase()) {
-              throw new Error(
-                `EntityName '${viewInput.EntityName}' does not match resolved User View entity '${viewInfo.Entity}'`
-              );
-            }
-            viewInput.EntityName = viewInfo.Entity;
+          viewInfo = await this.resolveUserViewByID(viewInput.ViewID, provider, contextUser, isSystemCaller);
+          if (!viewInfo) {
+            throw new Error(`View '${viewInput.ViewID}' not found or access denied`);
           }
+          if (viewInput.EntityName && viewInput.EntityName.trim().toLowerCase() !== (viewInfo.Entity ?? '').trim().toLowerCase()) {
+            throw new Error(
+              `EntityName '${viewInput.EntityName}' does not match resolved User View entity '${viewInfo.Entity}'`
+            );
+          }
+          viewInput.EntityName = viewInfo.Entity;
         } else if (viewInput.EntityName) {
           const requestedEntityName = viewInput.EntityName;
           const entity =
@@ -2015,6 +2195,17 @@ export class ResolverBase {
       const user = this.GetUserFromPayload(userPayload)
         ?? UserCache.Users.find((u) => u.Email.toLowerCase().trim() === userPayload?.email.toLowerCase().trim());
       if (!user) throw new Error(`User ${userPayload?.email} not found in metadata`);
+
+      // Defense-in-depth (M10): re-verify saved-view authorization before executing or saving results.
+      if (viewInfo.ID) {
+        const isSystemCaller = userPayload?.isSystemUser === true;
+        if (!this.IsUserAuthorizedToViewSavedView(viewInfo, user, isSystemCaller)) {
+          return this.buildFailedRunViewResult('Access denied to saved view', true);
+        }
+        if (saveViewResults === true && !this.IsUserAuthorizedToSaveViewResults(viewInfo, user, isSystemCaller)) {
+          return this.buildFailedRunViewResult('Access denied: cannot save view results for this view', true);
+        }
+      }
 
       // SECURITY: GraphQL ExtraFilter may contain IN (SELECT … FROM <base view>).
       // Screen at this boundary: parse, reject writes, allow only entity BaseViews the

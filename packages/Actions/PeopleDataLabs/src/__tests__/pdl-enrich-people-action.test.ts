@@ -2,9 +2,23 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunActionParams } from '@memberjunction/actions-base';
 
 vi.mock('@memberjunction/actions', () => ({ BaseAction: class { async Run(params: RunActionParams) { return (this as unknown as { InternalRunAction: (p: RunActionParams) => Promise<unknown> }).InternalRunAction(params); } } }));
-vi.mock('@memberjunction/global', () => ({ RegisterClass: () => (target: unknown) => target }));
-vi.mock('@memberjunction/core', () => ({ LogError: vi.fn(), LogStatus: vi.fn(), RunView: class { RunView() { throw new Error('no database in unit tests'); } } }));
-vi.mock('@memberjunction/credentials', () => ({ CredentialEngine: { Instance: { Config: vi.fn(), Credentials: [], GetCredential: vi.fn() } } }));
+vi.mock('@memberjunction/global', () => ({
+    RegisterClass: () => (target: unknown) => target,
+    EscapeSQLString: (v: string | null | undefined) => String(v ?? '').replace(/'/g, "''"),
+    IsValidUUID: (v: string | null | undefined) =>
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v ?? '').trim()),
+    UUIDsEqual: (a: string | null | undefined, b: string | null | undefined) =>
+        Boolean(a && b && a.trim().toLowerCase() === b.trim().toLowerCase()),
+}));
+vi.mock('@memberjunction/core', () => ({
+    EntityPermissionType: { Read: 'Read', Create: 'Create', Update: 'Update', Delete: 'Delete' },
+    IsAnonymousPrincipal: () => false,
+    Metadata: { Provider: undefined },
+    LogError: vi.fn(),
+    LogStatus: vi.fn(),
+    RunView: class { RunView() { throw new Error('no database in unit tests'); } },
+}));
+vi.mock('@memberjunction/credentials', () => ({ CredentialEngine: { Instance: { Config: vi.fn(), Credentials: [], CredentialTypes: [], GetCredential: vi.fn() } } }));
 
 process.env.PDL_API_KEY = 'env-key';
 const { PDLEnrichPeopleAction } = await import('../PDLEnrichPeopleAction.js');

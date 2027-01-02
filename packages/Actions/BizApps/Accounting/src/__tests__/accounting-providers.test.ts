@@ -38,6 +38,9 @@ vi.mock('@memberjunction/global', async () => {
 vi.mock('@memberjunction/core', () => ({
   UserInfo: class UserInfo {},
   Metadata: vi.fn(),
+  EntityPermissionType: { Read: 'Read', Create: 'Create', Update: 'Update', Delete: 'Delete' },
+  IsAnonymousPrincipal: (u: { ID?: string; IsMagicLinkAnonymous?: boolean; WidgetGuestContext?: unknown } | null | undefined) =>
+    !u || u.IsMagicLinkAnonymous === true || Boolean(u.WidgetGuestContext) || u.ID === '273910DF-28F1-45C1-A8F8-6E9AD8E5F008',
   LogStatus: vi.fn(),
   LogError: vi.fn(),
   RunView: vi.fn().mockImplementation(() => ({
@@ -96,7 +99,10 @@ import { GetBusinessCentralAccountBalancesAction } from '../providers/business-c
 import { GetBusinessCentralDimensionsAction } from '../providers/business-central/actions/get-dimensions.action';
 import { CreateJournalEntryAction } from '../verbs/create-journal-entry.action';
 import { GetGLEntriesAction } from '../verbs/get-gl-entries.action';
-import { BusinessCentralBaseAction } from '../providers/business-central/business-central-base.action';
+import {
+  BUSINESS_CENTRAL_ALLOWED_CREDENTIAL_TYPES,
+  BusinessCentralBaseAction,
+} from '../providers/business-central/business-central-base.action';
 import {
   BC_DEFAULT_AUTHORITY_HOST,
   BC_DEFAULT_SCOPE,
@@ -2429,8 +2435,66 @@ describe('BusinessCentralBaseAction connection resolution', () => {
       credentialId: CREDENTIAL_ID,
       contextUser,
       subsystem: 'Accounting: Business Central',
+      expectedCredentialTypes: BUSINESS_CENTRAL_ALLOWED_CREDENTIAL_TYPES,
+      requireCallerAuthorization: true,
     });
     expect(provider.GetEntityObject).not.toHaveBeenCalled();
+  });
+
+  it('F-35: rejects Business Central credential loading when caller lacks MJ: Company Integrations read permission', async () => {
+    mockEntityLoads({ 'MJ: Credentials': credentialRow({ ClientId: 'client', ClientSecret: 'secret' }) });
+    const deniedProvider = {
+      EntityByName: (name: string) =>
+        name === 'MJ: Company Integrations'
+          ? { ID: 'ci-entity', Name: 'MJ: Company Integrations', CheckPermissions: () => false }
+          : undefined,
+      GetEntityObject: vi.fn(),
+    };
+
+    await action.Run({ Params: [], ContextUser: contextUser, Provider: deniedProvider } as never);
+    await expect(action['resolveBCConnection'](connectorRow() as never, COMPANY_ID, contextUser))
+      .rejects.toThrow(/MJ: Company Integrations/);
+    expect(getCredentialMock).not.toHaveBeenCalled();
+  });
+
+  it('F-35: rejects impersonated and anonymous callers attempting to load Business Central credentials', async () => {
+    mockEntityLoads({ 'MJ: Credentials': credentialRow({ ClientId: 'client', ClientSecret: 'secret' }) });
+    const impersonatedUser = {
+      ID: 'user-1',
+      Name: 'Impersonated User',
+      ImpersonationContext: { Mode: 'ActAs', TargetUserID: 'user-1' },
+    } as unknown as UserInfo;
+    const anonymousUser = {
+      ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008',
+      Name: 'Anonymous',
+      IsMagicLinkAnonymous: true,
+    } as unknown as UserInfo;
+
+    await expect(action['resolveBCConnection'](connectorRow() as never, COMPANY_ID, impersonatedUser))
+      .rejects.toThrow(/non-impersonated/i);
+    await expect(action['resolveBCConnection'](connectorRow() as never, COMPANY_ID, anonymousUser))
+      .rejects.toThrow(/non-impersonated/i);
+    expect(getCredentialMock).not.toHaveBeenCalled();
+  });
+
+  it('F-35: rejects a non-Business-Central credential type (e.g. MCP OAuth Token) or cross-user ownerUserId', async () => {
+    mockEntityLoads({
+      'MJ: Credentials': credentialRow(
+        { ClientId: 'client', ClientSecret: 'secret' },
+        { CredentialType: 'MCP OAuth Token' },
+      ),
+    });
+    await expect(action['resolveBCConnection'](connectorRow() as never, COMPANY_ID, contextUser))
+      .rejects.toThrow(/not permitted for Business Central/i);
+
+    mockEntityLoads({
+      'MJ: Credentials': credentialRow(
+        { ClientId: 'client', ClientSecret: 'secret', ownerUserId: 'other-user-999' },
+        { CredentialType: 'Azure Service Principal' },
+      ),
+    });
+    await expect(action['resolveBCConnection'](connectorRow() as never, COMPANY_ID, contextUser))
+      .rejects.toThrow(/belongs to another user/i);
   });
 
   it('should encode the tenant, environment and company in the token and API URLs', async () => {

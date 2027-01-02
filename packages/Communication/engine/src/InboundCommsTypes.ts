@@ -280,6 +280,76 @@ function extractClausePropertyValue(clause: string, propName: string): string | 
 }
 
 /**
+ * Optional comma/semicolon/whitespace-separated environment variable listing trusted receiving
+ * MTA RFC 8601 `authserv-id` identifiers (e.g. `mx.google.com,.protection.outlook.com`).
+ * When set (or when `TrustedAuthservIds` is supplied in options), {@link EvaluateInboundEmailSenderAuth}
+ * fails closed on any `Authentication-Results` header whose `authserv-id` is unrecognized (`F-32`).
+ */
+export const MJ_TRUSTED_EMAIL_AUTHSERV_IDS_ENV = 'MJ_TRUSTED_EMAIL_AUTHSERV_IDS';
+
+/** Optional configuration controlling `Authentication-Results` trust validation (`F-32`). */
+export interface EvaluateInboundEmailSenderAuthOptions {
+    /**
+     * Explicit allowlist of trusted receiving MTA `authserv-id` identifiers (case-insensitive).
+     * Exact hostnames match identically; entries starting with `.` (e.g. `.protection.outlook.com`)
+     * match that domain or any strict subdomain. Passing an empty array `[]` fails closed.
+     */
+    TrustedAuthservIds?: ReadonlyArray<string>;
+    /**
+     * When `true`, requires a non-empty allowlist (via `TrustedAuthservIds` or
+     * `MJ_TRUSTED_EMAIL_AUTHSERV_IDS`) and fails closed if none is configured.
+     */
+    RequireTrustedAuthservId?: boolean;
+}
+
+function extractAuthservIdFromHeader(authHeader: string): string {
+    const firstSegment = authHeader.split(';')[0] ?? '';
+    // Strip optional RFC 5322 comments `( ... )` and optional RFC 8601 numeric version suffix.
+    const withoutComments = firstSegment.replace(/\([^)]*\)/g, ' ').trim();
+    const tokens = withoutComments.split(/\s+/).filter((t) => t.length > 0);
+    if (tokens.length === 0) {
+        return '';
+    }
+    const candidate = tokens[0].trim().toLowerCase();
+    return /^[a-z0-9][a-z0-9._-]*$/.test(candidate) ? candidate : '';
+}
+
+function resolveTrustedAuthservAllowlist(
+    options?: EvaluateInboundEmailSenderAuthOptions
+): string[] | null {
+    if (options?.TrustedAuthservIds !== undefined) {
+        return options.TrustedAuthservIds
+            .map((entry) => entry.trim().toLowerCase())
+            .filter((entry) => entry.length > 0);
+    }
+    const envRaw = process.env[MJ_TRUSTED_EMAIL_AUTHSERV_IDS_ENV];
+    if (typeof envRaw === 'string' && envRaw.trim().length > 0) {
+        return envRaw
+            .split(/[,;\s]+/)
+            .map((entry) => entry.trim().toLowerCase())
+            .filter((entry) => entry.length > 0);
+    }
+    return null;
+}
+
+function isAuthservIdTrusted(authservId: string, allowlist: ReadonlyArray<string>): boolean {
+    if (!authservId) {
+        return false;
+    }
+    for (const allowed of allowlist) {
+        if (allowed.startsWith('.')) {
+            const bareDomain = allowed.slice(1);
+            if (authservId === bareDomain || authservId.endsWith(allowed)) {
+                return true;
+            }
+        } else if (authservId === allowed) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
  * Evaluates provider-supplied email sender authentication evidence (SendGrid Inbound Parse
  * `SPF` / `dkim` fields, or RFC 8601 `Authentication-Results` header from Microsoft Graph / Gmail)
  * strictly aligned with the exact normalized `From` domain.
@@ -287,11 +357,14 @@ function extractClausePropertyValue(clause: string, propName: string): string | 
  * Security invariant: strictly tokenized per-entry / per-clause matching with exact domain equality;
  * NEVER uses unanchored substring checks so `{@evil.com : pass, @victim.com : fail}`,
  * `{@victim.com.evil.com : pass}`, and cross-clause `dmarc=fail` spoofs all return `Verified: false`.
+ * When a trusted `authserv-id` allowlist is configured (via `options.TrustedAuthservIds` or
+ * `MJ_TRUSTED_EMAIL_AUTHSERV_IDS`), fails closed on any missing or unrecognized `authserv-id`.
  */
 export function EvaluateInboundEmailSenderAuth(
     fromAddress: string,
     rawData?: Record<string, unknown>,
-    headers?: Record<string, string | string[]>
+    headers?: Record<string, string | string[]>,
+    options?: EvaluateInboundEmailSenderAuthOptions
 ): { Verified: boolean; Detail: string } {
     const normalizedFrom = NormalizeInboundAddress('Email', fromAddress);
     const fromDomain = normalizedFrom.includes('@') ? normalizedFrom.split('@')[1].toLowerCase() : '';
@@ -340,6 +413,21 @@ export function EvaluateInboundEmailSenderAuth(
               : '');
 
     if (authHeader && authHeader.trim().length > 0) {
+        const authservId = extractAuthservIdFromHeader(authHeader);
+        const trustedAllowlist = resolveTrustedAuthservAllowlist(options);
+        if (options?.RequireTrustedAuthservId && (trustedAllowlist === null || trustedAllowlist.length === 0)) {
+            return {
+                Verified: false,
+                Detail: 'Authentication-Results rejected: no trusted authserv-id allowlist configured.',
+            };
+        }
+        if (trustedAllowlist !== null && !isAuthservIdTrusted(authservId, trustedAllowlist)) {
+            return {
+                Verified: false,
+                Detail: `Authentication-Results authserv-id '${authservId || '(missing)'}' is not in the trusted allowlist.`,
+            };
+        }
+
         // RFC 8601 format: authserv-id; resinfo1; resinfo2; ...
         const clauses = authHeader
             .split(';')

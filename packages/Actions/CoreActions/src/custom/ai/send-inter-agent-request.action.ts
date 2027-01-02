@@ -1,9 +1,17 @@
 import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 import { EscapeSQLString, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
-import { LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
-import { MJAIAgentRequestEntity } from '@memberjunction/core-entities';
+import {
+    IsOwnerOrSystemUser,
+    LogError,
+    Metadata,
+    RunView,
+    ServerOperationScopeManager,
+    UserInfo,
+} from '@memberjunction/core';
+import { MJAIAgentRequestEntity, MJAIAgentUserPolicyEntity } from '@memberjunction/core-entities';
 import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
+import { INTER_AGENT_REQUEST_CREATE_OPERATION, RunWithInterAgentRequestScope } from '@memberjunction/ai-agents';
 import { AIEngine } from '@memberjunction/aiengine';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
@@ -100,10 +108,17 @@ export class SendInterAgentRequestAction extends BaseAction {
                 };
             }
 
+            // F-23: Verify caller has Create permission on MJ: AI Agent Requests (entity RBAC + read-only session gate)
+            // before inspecting target policies or saving cross-user requests.
+            const createAccessError = this.verifyCallerCanCreateAgentRequest(contextUser, params);
+            if (createAccessError) {
+                return createAccessError;
+            }
+
             // When TargetUserID is omitted, infer from the target agent's OwnerUserID (or contextUser for same-user sibling agents)
             let targetUserId = rawTargetUserId;
             if (!targetUserId) {
-                const prelimTarget = this.resolveRecipientAgent(params, senderAgent, '');
+                const prelimTarget = this.resolveRecipientAgent(params, senderAgent, '', contextUser);
                 if ('errorResult' in prelimTarget) {
                     return prelimTarget.errorResult;
                 }
@@ -132,7 +147,7 @@ export class SendInterAgentRequestAction extends BaseAction {
                 contextUser,
                 params.Provider ?? Metadata.Provider
             );
-            const targetResolution = this.resolveRecipientAgent(params, senderAgent, targetUserId, targetUserInfo);
+            const targetResolution = this.resolveRecipientAgent(params, senderAgent, targetUserId, contextUser, targetUserInfo);
             if ('errorResult' in targetResolution) {
                 return targetResolution.errorResult;
             }
@@ -163,55 +178,80 @@ export class SendInterAgentRequestAction extends BaseAction {
                 };
             }
             const senderPolicy = senderPolicyLookup.policy;
-            if (senderPolicy) {
-                if (senderPolicy.Status === 'Disabled' || senderPolicy.Status === 'Paused') {
+            // F-23: Fail closed when sender has no policy row — never skip sender guardrails.
+            if (!senderPolicy) {
+                return {
+                    Success: false,
+                    ResultCode: 'POLICY_DENIED',
+                    Message: `No active "${ senderAgent.Name }" policy found for your account; configure an active policy with inter-agent coordination enabled before sending requests.`,
+                    Params: params.Params,
+                };
+            }
+            if (senderPolicy.Status === 'Disabled' || senderPolicy.Status === 'Paused') {
+                return {
+                    Success: false,
+                    ResultCode: 'POLICY_DENIED',
+                    Message: `Your "${ senderAgent.Name }" policy status is "${ senderPolicy.Status }".`,
+                    Params: params.Params,
+                };
+            }
+            if (senderPolicy.AllowInterAgentCoordination !== true) {
+                return {
+                    Success: false,
+                    ResultCode: 'POLICY_DENIED',
+                    Message: `Your "${ senderAgent.Name }" policy does not have AllowInterAgentCoordination enabled.`,
+                    Params: params.Params,
+                };
+            }
+            // Enforce sender agent's entity policy rules on MJ: AI Agent Requests Create without a redundant lookup.
+            if (typeof AgentUserPolicyEngine.Instance.EvaluateEntityAccess === 'function') {
+                const entityEval = AgentUserPolicyEngine.Instance.EvaluateEntityAccess({
+                    entityName: 'MJ: AI Agent Requests',
+                    operation: 'Create',
+                    contextUser,
+                    policy: senderPolicy,
+                    provider: params.Provider,
+                });
+                if (entityEval.verdict === 'Deny') {
                     return {
                         Success: false,
                         ResultCode: 'POLICY_DENIED',
-                        Message: `Your "${ senderAgent.Name }" policy status is "${ senderPolicy.Status }".`,
+                        Message: entityEval.reason || 'Policy denies creating MJ: AI Agent Requests.',
                         Params: params.Params,
                     };
                 }
-                if (senderPolicy.AllowInterAgentCoordination === false) {
+            }
+            if (isCrossUserRequest && senderPolicy.CoordinationMode === 'Observer') {
+                return {
+                    Success: false,
+                    ResultCode: 'POLICY_APPROVAL_REQUIRED',
+                    Message: `Your "${ senderAgent.Name }" CoordinationMode is "Observer" (tracks and reports only). Outbound follow-ups to other users require upgrading CoordinationMode to Coordinator/Autonomous or explicit approval.`,
+                    Params: params.Params,
+                };
+            }
+            const callingAgentId =
+                (params.Context as { AgentID?: string } | undefined)?.AgentID?.trim() ||
+                GetSafeActiveExecutingAgentID();
+            const confirmedApprovalRequestId = this.getStringParam(params, 'ConfirmedApprovalRequestID');
+            if (isCrossUserRequest && senderPolicy.CoordinationMode === 'Coordinator' && callingAgentId) {
+                const approvalMd = params.Provider ?? Metadata.Provider;
+                const allowedAgentIds = ResolveAllowedApprovalAgentIds(senderAgent.ID, callingAgentId);
+                const approved = confirmedApprovalRequestId
+                    ? await VerifyApprovedAgentRequest(
+                          confirmedApprovalRequestId,
+                          contextUser.ID,
+                          allowedAgentIds,
+                          contextUser,
+                          approvalMd
+                      )
+                    : false;
+                if (!approved) {
                     return {
                         Success: false,
-                        ResultCode: 'POLICY_DENIED',
-                        Message: `Your "${ senderAgent.Name }" policy has AllowInterAgentCoordination disabled.`,
+                        ResultCode: 'APPROVAL_REQUIRED',
+                        Message: `Your "${ senderAgent.Name }" CoordinationMode is "Coordinator". Present this outreach to ${contextUser.Name || 'the user'} for approval and re-invoke with a server-verified ConfirmedApprovalRequestID once approved.`,
                         Params: params.Params,
                     };
-                }
-                if (isCrossUserRequest && senderPolicy.CoordinationMode === 'Observer') {
-                    return {
-                        Success: false,
-                        ResultCode: 'POLICY_APPROVAL_REQUIRED',
-                        Message: `Your "${ senderAgent.Name }" CoordinationMode is "Observer" (tracks and reports only). Outbound follow-ups to other users require upgrading CoordinationMode to Coordinator/Autonomous or explicit approval.`,
-                        Params: params.Params,
-                    };
-                }
-                const callingAgentId =
-                    (params.Context as { AgentID?: string } | undefined)?.AgentID?.trim() ||
-                    GetSafeActiveExecutingAgentID();
-                const confirmedApprovalRequestId = this.getStringParam(params, 'ConfirmedApprovalRequestID');
-                if (isCrossUserRequest && senderPolicy.CoordinationMode === 'Coordinator' && callingAgentId) {
-                    const approvalMd = params.Provider ?? Metadata.Provider;
-                    const allowedAgentIds = ResolveAllowedApprovalAgentIds(senderAgent.ID, callingAgentId);
-                    const approved = confirmedApprovalRequestId
-                        ? await VerifyApprovedAgentRequest(
-                              confirmedApprovalRequestId,
-                              contextUser.ID,
-                              allowedAgentIds,
-                              contextUser,
-                              approvalMd
-                          )
-                        : false;
-                    if (!approved) {
-                        return {
-                            Success: false,
-                            ResultCode: 'APPROVAL_REQUIRED',
-                            Message: `Your "${ senderAgent.Name }" CoordinationMode is "Coordinator". Present this outreach to ${contextUser.Name || 'the user'} for approval and re-invoke with a server-verified ConfirmedApprovalRequestID once approved.`,
-                            Params: params.Params,
-                        };
-                    }
                 }
             }
 
@@ -231,10 +271,13 @@ export class SendInterAgentRequestAction extends BaseAction {
                 };
             }
             const targetPolicy = targetPolicyLookup.policy;
+            // F-23: Require explicit recipient opt-in (AllowInterAgentCoordination === true) and
+            // sender allowlist compliance (when configured) before triggering an autonomous wake,
+            // and never wake when RequestForUserID was pinned away from targetUserId.
+            const requestTargetMatchesEnvelopeTarget = UUIDsEqual(effectiveRequestForUserId, targetUserId);
             const deliveryMode: 'InterAgent' | 'DirectUserRequest' =
-                targetPolicy &&
-                targetPolicy.Status === 'Active' &&
-                targetPolicy.AllowInterAgentCoordination !== false
+                requestTargetMatchesEnvelopeTarget &&
+                this.recipientPolicyAllowsInterAgentWake(targetPolicy, contextUser.ID, isCrossUserRequest)
                     ? 'InterAgent'
                     : 'DirectUserRequest';
 
@@ -252,7 +295,7 @@ export class SendInterAgentRequestAction extends BaseAction {
                 senderUserName: contextUser.Name || contextUser.Email || contextUser.ID,
                 senderAgentID: senderAgent.ID,
                 senderAgentName: senderAgent.Name,
-                targetUserID: targetUserId,
+                targetUserID: effectiveRequestForUserId,
                 targetAgentID: targetAgent.ID,
                 targetAgentName: targetAgent.Name,
                 deliveryMode,
@@ -296,7 +339,13 @@ export class SendInterAgentRequestAction extends BaseAction {
                 }
             }
 
-            const saved = await requestEntity.Save();
+            // F-23 / H3: Save inside the verified server-only inter-agent scope so
+            // MJAIAgentRequestEntityServer and AgentWakeTriggerService accept only action-originated requests.
+            const saved = await this.runInVerifiedInterAgentScope(
+                contextUser.ID,
+                effectiveRequestForUserId,
+                () => requestEntity.Save()
+            );
             if (!saved) {
                 const errMsg =
                     requestEntity.LatestResult?.CompleteMessage ?? 'Unknown error saving MJ: AI Agent Requests';
@@ -308,15 +357,16 @@ export class SendInterAgentRequestAction extends BaseAction {
                 };
             }
 
+            // F-23: Return an opaque receipt without disclosing recipient DeliveryMode or
+            // private derived TargetAgentID / TargetAgentName.
             this.setOutputParam(params, 'AgentRequestID', requestEntity.ID);
             this.setOutputParam(params, 'TargetUserID', targetUserId);
-            this.setOutputParam(params, 'TargetAgentID', targetAgent.ID);
-            this.setOutputParam(params, 'DeliveryMode', deliveryMode);
+            this.setOutputParam(params, 'ReceiptStatus', 'Queued');
 
             return {
                 Success: true,
                 ResultCode: 'SUCCESS',
-                Message: `Created inter-agent coordination request (${ requestEntity.ID }) for user ${ targetUserId } targeting "${ targetAgent.Name }" via ${ deliveryMode }.`,
+                Message: `Queued inter-agent coordination request (${ requestEntity.ID }) for user ${ targetUserId }.`,
                 Params: params.Params,
             };
         } catch (error) {
@@ -437,10 +487,96 @@ export class SendInterAgentRequestAction extends BaseAction {
         };
     }
 
+    private verifyCallerCanCreateAgentRequest(
+        contextUser: UserInfo,
+        params: RunActionParams
+    ): ActionResultSimple | null {
+        if (
+            typeof AgentUserPolicyEngine.Instance.IsActiveExecutingAgentReadOnly === 'function' &&
+            AgentUserPolicyEngine.Instance.IsActiveExecutingAgentReadOnly()
+        ) {
+            return {
+                Success: false,
+                ResultCode: 'POLICY_DENIED',
+                Message: "Active session ToolPolicy is 'read-only'; creating MJ: AI Agent Requests is denied.",
+                Params: params.Params,
+            };
+        }
+        const md = params.Provider ?? Metadata.Provider;
+        const reqEntityInfo =
+            md && typeof md.EntityByName === 'function' ? md.EntityByName('MJ: AI Agent Requests') : undefined;
+        if (reqEntityInfo && typeof reqEntityInfo.GetUserPermisions === 'function') {
+            const perms = reqEntityInfo.GetUserPermisions(contextUser);
+            if (!perms?.CanCreate) {
+                return {
+                    Success: false,
+                    ResultCode: 'PERMISSION_DENIED',
+                    Message: 'You do not have Create permission on MJ: AI Agent Requests.',
+                    Params: params.Params,
+                };
+            }
+        }
+        return null;
+    }
+
+    private recipientPolicyAllowsInterAgentWake(
+        targetPolicy: MJAIAgentUserPolicyEntity | null | undefined,
+        senderUserId: string,
+        isCrossUserRequest: boolean
+    ): boolean {
+        if (!targetPolicy || targetPolicy.Status !== 'Active' || targetPolicy.AllowInterAgentCoordination !== true) {
+            return false;
+        }
+        if (!isCrossUserRequest) {
+            return true;
+        }
+        const settingsObj: object | null =
+            targetPolicy.SettingsObject && typeof targetPolicy.SettingsObject === 'object'
+                ? targetPolicy.SettingsObject
+                : typeof targetPolicy.Settings === 'string'
+                  ? SafeJSONParse<Record<string, unknown>>(targetPolicy.Settings)
+                  : targetPolicy.Settings && typeof targetPolicy.Settings === 'object'
+                    ? targetPolicy.Settings
+                    : null;
+        const allowlist = settingsObj
+            ? (Reflect.get(settingsObj, 'allowedInterAgentSenderUserIDs') ??
+               Reflect.get(settingsObj, 'AllowedInterAgentSenderUserIDs'))
+            : undefined;
+        if (Array.isArray(allowlist) && allowlist.length > 0) {
+            return allowlist.some((id) => typeof id === 'string' && UUIDsEqual(id, senderUserId));
+        }
+        return true;
+    }
+
+    private runInVerifiedInterAgentScope<T>(senderUserId: string, targetUserId: string, fn: () => T): T {
+        if (typeof RunWithInterAgentRequestScope === 'function') {
+            return RunWithInterAgentRequestScope(senderUserId, targetUserId, fn);
+        }
+        return ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: INTER_AGENT_REQUEST_CREATE_OPERATION ?? 'AI.SendInterAgentRequest.Create',
+                source: 'ServerEngine',
+                allowedEntities: ['MJ: AI Agent Requests'],
+                userId: senderUserId,
+                targetRecordId: targetUserId,
+            },
+            fn
+        );
+    }
+
+    private isPrivateDerivedAgentOfAnotherUser(
+        agent: (typeof AIEngine.Instance.Agents)[number],
+        contextUser: UserInfo
+    ): boolean {
+        const isPersonalDerived = Boolean((agent.BaseAgentID || agent.ParentID) && agent.OwnerUserID);
+        return isPersonalDerived && !UUIDsEqual(agent.OwnerUserID, contextUser.ID) && !IsOwnerOrSystemUser(contextUser);
+    }
+
     private resolveRecipientAgent(
         params: RunActionParams,
         senderAgent: (typeof AIEngine.Instance.Agents)[number],
         targetUserId: string,
+        contextUser: UserInfo,
         targetUserInfo?: UserInfo
     ): { agent: (typeof AIEngine.Instance.Agents)[number] } | { errorResult: ActionResultSimple } {
         const targetAgentId = this.getStringParam(params, 'TargetAgentID');
@@ -467,8 +603,11 @@ export class SendInterAgentRequestAction extends BaseAction {
         };
         if (targetAgentName) {
             const preferredOwnerId = targetUserId || params.ContextUser?.ID || '';
+            // Never let a caller discover or directly target another user's private derived agent by name.
             const matches = AIEngine.Instance.Agents.filter(
-                (a) => a.Name.trim().toLowerCase() === targetAgentName.trim().toLowerCase()
+                (a) =>
+                    a.Name.trim().toLowerCase() === targetAgentName.trim().toLowerCase() &&
+                    !this.isPrivateDerivedAgentOfAnotherUser(a, contextUser)
             );
             const found =
                 (preferredOwnerId
@@ -496,7 +635,9 @@ export class SendInterAgentRequestAction extends BaseAction {
             return { agent: resolveForUser(found) };
         }
         if (targetAgentId) {
-            const found = AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, targetAgentId));
+            const found = AIEngine.Instance.Agents.find(
+                (a) => UUIDsEqual(a.ID, targetAgentId) && !this.isPrivateDerivedAgentOfAnotherUser(a, contextUser)
+            );
             if (!found) {
                 return {
                     errorResult: {

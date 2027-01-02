@@ -1,7 +1,7 @@
 import { ActionParam } from '@memberjunction/actions-base';
-import { RegisterClass } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseAccountingAction } from '../../base/base-accounting-action';
-import { LogError, UserInfo } from '@memberjunction/core';
+import { IsAnonymousPrincipal, LogError, UserInfo } from '@memberjunction/core';
 import { MJCompanyIntegrationEntity } from '@memberjunction/core-entities';
 import { CredentialEngine, ResolvedCredential } from '@memberjunction/credentials';
 import { BaseAction } from '@memberjunction/actions';
@@ -17,6 +17,14 @@ import {
 
 /** Subsystem recorded on the credential access-audit row for Business Central actions. */
 const BC_CREDENTIAL_SUBSYSTEM = 'Accounting: Business Central';
+
+/** Credential types permitted when resolving a Business Central connector credential. */
+export const BUSINESS_CENTRAL_ALLOWED_CREDENTIAL_TYPES: ReadonlyArray<string> = Object.freeze([
+    'Azure Service Principal',
+    'OAuth2 Client Credentials',
+    'Business Central',
+    'Microsoft Dynamics 365 Business Central',
+]);
 
 /** Default OData page size when scanning Business Central resources for post-read filtering, matching default MaxResults. */
 export const DEFAULT_BC_SCAN_PAGE_SIZE = 1000;
@@ -78,6 +86,9 @@ export abstract class BusinessCentralBaseAction extends BaseAccountingAction {
     ): Promise<T> {
         if (!contextUser) {
             throw new Error('Context user is required for Business Central API calls');
+        }
+        if (!contextUser.ID?.trim() || IsAnonymousPrincipal(contextUser) || Boolean(contextUser.ImpersonationContext)) {
+            throw new Error('Authenticated non-impersonated context user is required for Business Central API calls');
         }
 
         // Get company ID from action params
@@ -214,13 +225,26 @@ export abstract class BusinessCentralBaseAction extends BaseAccountingAction {
     /**
      * Loads and parses the `Values` JSON of the MJ Credential a connection points at.
      *
-     * @throws Error when the Credential cannot be loaded, is inactive, or its Values are not a JSON object.
+     * Security boundary (F-35):
+     * - Enforces authenticated, non-anonymous, non-impersonated `contextUser` and caller
+     *   `MJ: Company Integrations` read permission (strictly under `contextUser`, never `systemUser`).
+     * - Enforces strict `CredentialType` matching ({@link BUSINESS_CENTRAL_ALLOWED_CREDENTIAL_TYPES})
+     *   and `requireCallerAuthorization: true` through `CredentialEngine.GetCredential`.
+     * - Verifies active status and rejects personal credentials owned by another user.
+     *
+     * @throws Error when the caller is unauthorized, or when the Credential cannot be loaded,
+     *               has an incompatible type, is inactive, or its Values are not a JSON object.
      */
     protected async loadCredentialValues(
         credentialId: string,
         companyIntegrationId: string,
         contextUser: UserInfo
     ): Promise<JSONObject> {
+        if (!contextUser?.ID?.trim() || IsAnonymousPrincipal(contextUser) || Boolean(contextUser.ImpersonationContext)) {
+            throw new Error('Authenticated non-impersonated context user is required to load Business Central credentials.');
+        }
+        this.assertCallerCanReadCompanyIntegrations(contextUser);
+
         // Through CredentialEngine (#4928), so the read writes its access-audit row and LastUsedAt like
         // every other credential consumer, instead of a bare entity Load.
         const engine = CredentialEngine.Instance;
@@ -231,6 +255,8 @@ export abstract class BusinessCentralBaseAction extends BaseAccountingAction {
                 credentialId,
                 contextUser,
                 subsystem: BC_CREDENTIAL_SUBSYSTEM,
+                expectedCredentialTypes: BUSINESS_CENTRAL_ALLOWED_CREDENTIAL_TYPES,
+                requireCallerAuthorization: true,
             });
         } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);
@@ -243,9 +269,41 @@ export abstract class BusinessCentralBaseAction extends BaseAccountingAction {
         if (!credential.IsActive) {
             throw new Error(`Credential ${credentialId} for CompanyIntegration ${companyIntegrationId} is not active.`);
         }
+
+        const credentialTypeName = this.resolveCredentialTypeName(engine, credential);
+        if (credentialTypeName && !this.isAllowedBusinessCentralCredentialType(credentialTypeName)) {
+            throw new Error(
+                `Credential ${credentialId} for CompanyIntegration ${companyIntegrationId} has type '${credentialTypeName}', which is not permitted for Business Central.`
+            );
+        }
+
         // Parsed here rather than taken from `resolved.values`: the engine maps unparseable Values to
         // an empty object, and this connection must refuse them instead.
-        return ParseJSONObject(credential.Values, `Values of Credential ${credentialId}`);
+        const parsed = ParseJSONObject(credential.Values, `Values of Credential ${credentialId}`);
+        const ownerUserId = typeof parsed['ownerUserId'] === 'string' ? parsed['ownerUserId'].trim() : '';
+        if (ownerUserId && !UUIDsEqual(ownerUserId, contextUser.ID)) {
+            throw new Error(`Credential ${credentialId} belongs to another user and cannot be used for CompanyIntegration ${companyIntegrationId}.`);
+        }
+        return parsed;
+    }
+
+    private resolveCredentialTypeName(
+        engine: CredentialEngine,
+        credential: { CredentialTypeID?: string | null; CredentialType?: string | null }
+    ): string | null {
+        const types = engine.CredentialTypes;
+        if (credential.CredentialTypeID && Array.isArray(types)) {
+            const matched = types.find(t => UUIDsEqual(t.ID, credential.CredentialTypeID));
+            if (matched?.Name?.trim()) {
+                return matched.Name.trim();
+            }
+        }
+        return credential.CredentialType?.trim() || null;
+    }
+
+    private isAllowedBusinessCentralCredentialType(typeName: string): boolean {
+        const lower = typeName.trim().toLowerCase();
+        return BUSINESS_CENTRAL_ALLOWED_CREDENTIAL_TYPES.some(allowed => allowed.toLowerCase() === lower);
     }
 
     /**

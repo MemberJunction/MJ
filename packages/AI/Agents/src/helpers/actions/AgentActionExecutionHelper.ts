@@ -40,6 +40,7 @@ import type { AgentToolContext, AgentToolDefinition, AgentToolResult } from '../
 import { BuildToolResultTurn, type NativeToolResult } from '../../native-tools/tool-result-turns';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import type { AgentRunContext } from '../AgentRunContext'; import { CheckActionCapabilityEnvelope } from '../AgentCapabilityEnvelopeHelper';
+import { CheckElevatedGuestActionScopeRefusal, GetElevatedFromPrincipal, MergeElevatedGuestActionContext } from '../ElevatedGuestPrincipal';
 import { BuildPayloadGuardrailFailureStep, EvaluateContextPayloadGuardrail, GuardToolPayloadOutcome } from '../limits/PayloadGuardrailHelper';
 import {
     CircuitBreakerActionResult,
@@ -69,7 +70,14 @@ export class AgentActionExecutionHelper {
     ): Promise<ActionResult> {
         const policy = ctx.ActionPolicyHelper;
         const skipBreaker = options?.skipCircuitBreaker === true;
-        const capRefusal = CheckActionCapabilityEnvelope(ctx, params, actionEntity, contextUser, action); if (capRefusal) return capRefusal;
+        // M6: Run elevated guest actions under guest principal and block cross-scope IDs.
+        const elevatedFrom = GetElevatedFromPrincipal(params);
+        const effectiveActionUser = elevatedFrom ?? contextUser ?? params.contextUser;
+        const allowedConvId = ctx.AgentRun?.ConversationID ?? params.conversationId ?? null;
+        const allowedDetailId = ctx.AgentRun?.ConversationDetailID ?? params.conversationDetailId ?? null;
+        const guestRefusal = CheckElevatedGuestActionScopeRefusal({ ElevatedFrom: elevatedFrom, ActionEntity: actionEntity, ActionParams: action.params, BoundParams: BindingsForAction(params.boundActionParams, actionEntity.ID), AllowedConversationId: allowedConvId, AllowedConversationDetailId: allowedDetailId, EffectiveActionUser: effectiveActionUser, Filters: options?.Filters });
+        if (guestRefusal) return guestRefusal;
+        const capRefusal = CheckActionCapabilityEnvelope(ctx, params, actionEntity, effectiveActionUser, action); if (capRefusal) return capRefusal;
         const binding = policy.ApplyActionBindings(ctx, params, action, actionEntity, options);
         if (binding.Refusal) {
             return policy.RefuseBoundAction(ctx, params, action, actionEntity, binding.Refusal, options);
@@ -83,96 +91,63 @@ export class AgentActionExecutionHelper {
             }
         }
         const effectiveToolPolicy = MinRealtimeToolPolicy(params.ToolPolicy, ctx.ActiveToolPolicy);
-        const readOnlyDenied = EvaluateReadOnlyActionToolPolicy(effectiveToolPolicy, actionEntity, action.name, policy.ToActionParams(ctx, binding, actionEntity), contextUser ?? params.contextUser);
+        const readOnlyDenied = EvaluateReadOnlyActionToolPolicy(effectiveToolPolicy, actionEntity, action.name, policy.ToActionParams(ctx, binding, actionEntity), effectiveActionUser);
         if (readOnlyDenied) {
             if (!skipBreaker) actionsHelper.LockOutAction(ctx, action, actionEntity, 'fatal');
             return readOnlyDenied;
         }
 
-        const policyBlocked = await ctx.Hooks.CheckUserActionPolicy(
-            params,
-            action,
-            actionEntity,
-            contextUser ?? params.contextUser
-        );
-        if (policyBlocked) {
-            return policyBlocked;
-        }
+        const policyBlocked = await ctx.Hooks.CheckUserActionPolicy(params, action, actionEntity, effectiveActionUser);
+        if (policyBlocked) return policyBlocked;
 
-        const untrustedSenderBlocked = policy.CheckUntrustedSenderActionGate(
-            ctx,
-            params,
-            action,
-            actionEntity,
-            contextUser ?? params.contextUser
-        );
+        const untrustedSenderBlocked = policy.CheckUntrustedSenderActionGate(ctx, params, action, actionEntity, effectiveActionUser);
         if (untrustedSenderBlocked) {
-            if (!skipBreaker) {
-                actionsHelper.LockOutAction(ctx, action, actionEntity, 'tainted');
-            }
+            if (!skipBreaker) actionsHelper.LockOutAction(ctx, action, actionEntity, 'tainted');
             return untrustedSenderBlocked;
         }
 
-        const taintBlocked = policy.CheckTaintedEgress(
-            ctx,
-            params,
-            action,
-            actionEntity,
-            contextUser ?? params.contextUser
-        );
+        const taintBlocked = policy.CheckTaintedEgress(ctx, params, action, actionEntity, effectiveActionUser);
         if (taintBlocked) {
-            if (!skipBreaker) {
-                actionsHelper.LockOutAction(ctx, action, actionEntity, 'tainted');
-            }
+            if (!skipBreaker) actionsHelper.LockOutAction(ctx, action, actionEntity, 'tainted');
             return taintBlocked;
         }
 
         const audience = await ctx.Hooks.AudienceReadersFor(params);
-        if ('Error' in audience) {
-            throw new Error(audience.Error);
-        }
+        if ('Error' in audience) throw new Error(audience.Error);
 
-        const structuralRefusal = policy.CheckStructuralAudienceAction(
-            ctx,
-            params,
-            action,
-            actionEntity,
-            contextUser,
-            skipBreaker
-        );
-        if (structuralRefusal) {
-            return structuralRefusal;
-        }
+        const structuralRefusal = policy.CheckStructuralAudienceAction(ctx, params, action, actionEntity, effectiveActionUser, skipBreaker);
+        if (structuralRefusal) return structuralRefusal;
 
         const actionWaitId = `action:${action.name}:${options?.StepID ?? `seq-${++this._actionWaitSeq}`}`;
         ctx.LivenessWatchdog?.SuspendForExternalWait(actionWaitId, `action:${action.name}`);
         try {
             EnsureCanonMiddlewareHooksLoaded();
+            const baseActionContext = MergeElevatedGuestActionContext(policy.StampActionContext(ctx, params) as Record<string, unknown> | undefined, elevatedFrom, allowedConvId, allowedDetailId);
             const result = await ExecuteActionWithMiddlewareHooks({
                 Action: action,
                 ActionEntity: actionEntity,
                 Params: params,
-                ContextUser: contextUser ?? params.contextUser,
+                ContextUser: effectiveActionUser,
                 Provider: ctx.ProviderToUse,
                 AudienceReaders: audience.Readers,
                 ExtraHooks: [
                     new PIIAfterActionHook(undefined, ctx.AgentRun?.ID, ctx.IsRunTainted, ctx.AgentConfig),
                     ...(options?.MiddlewareHooks ?? []),
                 ],
-                BaseActionContext: (policy.StampActionContext(ctx, params) ?? {}) as Record<string, unknown>,
+                BaseActionContext: baseActionContext,
                 Execute: (mergedActionContext) =>
                     AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(
                         params.agent?.ID ?? '',
                         () => this.dispatchAgentAction({
                             Action: actionEntity,
                             Params: policy.ToActionParams(ctx, binding, actionEntity),
-                            ContextUser: contextUser ?? params.contextUser,
+                            ContextUser: effectiveActionUser,
                             Provider: ctx.ProviderToUse,
                             Filters: options?.Filters ?? [],
                             SkipActionLog: false,
                             Context: mergedActionContext,
                             AbortSignal: params.cancellationToken,
-                            ...policy.RunBoundDispatchParams(ctx, params, actionEntity, audience.Readers, contextUser),
+                            ...policy.RunBoundDispatchParams(ctx, params, actionEntity, audience.Readers, effectiveActionUser),
                         }, params.agent?.ID ?? '', IsRuntimeAddedAction(params, actionEntity.ID)),
                         params.policyCeilingAgentIDs,
                         effectiveToolPolicy
@@ -931,10 +906,11 @@ export class AgentActionExecutionHelper {
             return { Content: `'${call.toolName}' is not one of this agent's tools.`, IsError: true };
         }
         try {
+            const elevatedFrom = GetElevatedFromPrincipal(params);
             const context: AgentToolContext<P> = {
                 CurrentPayload: ctx.Hooks.CloneSubAgentPayload(payload),
                 Params: params,
-                ContextUser: params.contextUser,
+                ContextUser: elevatedFrom ?? params.contextUser,
             };
             return await (binding.definition as AgentToolDefinition<P>).Execute(call.arguments, context);
         } catch (error) {

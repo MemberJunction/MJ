@@ -116,7 +116,7 @@ function createFakeMetadataProvider(options: {
 function seedLocalCalendarDir(): { dir: string; filePath: string; driver: LocalJsonCommunicationProvider } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-inbox-cal-'));
   tempDirs.push(dir);
-  const driver = new LocalJsonCommunicationProvider();
+  const driver = new LocalJsonCommunicationProvider(dir);
   const mailbox = 'claire.dubois@icf-cheese.org';
   const filePath = path.join(dir, 'claire_dubois_icf-cheese_org.json');
   const state = {
@@ -384,7 +384,7 @@ describe('InboxCalendarService & Calendar Remote Operations', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-cal-h1-'));
     tempDirs.push(tmpDir);
     const fixtureFile = path.join(tmpDir, 'cal.json');
-    const lj = new LocalJsonCommunicationProvider();
+    const lj = new LocalJsonCommunicationProvider(tmpDir);
     const creds = { FixtureFilePath: fixtureFile };
     const created = await lj.CreateEvent(
       {
@@ -490,7 +490,7 @@ describe('InboxCalendarService & Calendar Remote Operations', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-cal-r3-'));
     tempDirs.push(tmpDir);
     const fixtureFile = path.join(tmpDir, 'cal.json');
-    const lj = new LocalJsonCommunicationProvider();
+    const lj = new LocalJsonCommunicationProvider(tmpDir);
     const creds = { FixtureFilePath: fixtureFile };
 
     // Seed normal event, private event, and LA Jan 12 all-day OOF event
@@ -696,7 +696,7 @@ describe('InboxCalendarService & Calendar Remote Operations', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-cal-r4-'));
     tempDirs.push(tmpDir);
     const fixtureFile = path.join(tmpDir, 'cal.json');
-    const lj = new LocalJsonCommunicationProvider();
+    const lj = new LocalJsonCommunicationProvider(tmpDir);
     const creds = { FixtureFilePath: fixtureFile };
     await lj.CreateEvent(
       {
@@ -779,7 +779,7 @@ describe('InboxCalendarService & Calendar Remote Operations', () => {
     tempDirs.push(tmpDir);
     const fixtureFile = path.join(tmpDir, 'fixture.json');
     fs.writeFileSync(fixtureFile, JSON.stringify({ Events: [], Messages: [] }, null, 2));
-    const lj = new LocalJsonCommunicationProvider();
+    const lj = new LocalJsonCommunicationProvider(tmpDir);
     const creds = { disableEnvironmentFallback: false, FixtureFilePath: fixtureFile };
 
     let listCalendarsCalls = 0;

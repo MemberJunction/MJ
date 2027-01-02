@@ -458,7 +458,12 @@ export class RunAIAgentResolver extends ResolverBase {
 
             // Server remains guard of truth: strip/sanitize any untrusted client EdgePreDiscoveryHint
             // at the GraphQL ingress boundary before passing data into AgentRunner / BaseAgent.
-            const parsedData = await this.sanitizeEdgePreDiscoveryInData(rawParsedData, agentEntity.ID, currentUser);
+            const sanitizedEdgeData = await this.sanitizeEdgePreDiscoveryInData(rawParsedData, agentEntity.ID, currentUser);
+            // M6: For elevated widget-guest runs, strip any client-supplied cross-scope conversation,
+            // channel, or run-chain identifiers from `data` so they cannot reach tools or templates.
+            const parsedData = userPayload.ElevatedFrom
+                ? this.stripCrossScopeIdsFromGuestData(sanitizedEdgeData, conversationId, conversationDetailId)
+                : sanitizedEdgeData;
 
             // Create AI agent runner with the per-request isolated provider so all agent DB operations
             // (AIAgentRun, AIAgentRunSteps, AIAgentRequests, AIPromptRuns) never share the global
@@ -472,10 +477,14 @@ export class RunAIAgentResolver extends ResolverBase {
             const sourcePublisher = statusPublisher;
 
             // A widget- or guest-hosted run must not get a handoffChain unless the host also passes an
-            // allow-list under trusted run data.
+            // allow-list under trusted run data. Check `userPayload.ElevatedFrom` too because elevated
+            // widget-guest runs execute with `currentUser` swapped to the system user (M6).
             const effectiveFollowHandoffs = followHandoffs ?? this.handoffEligiblePayloads.has(userPayload);
+            const effectiveActor = userPayload.ElevatedFrom ?? currentUser;
             const isGuestOrWidgetUser = Boolean(
-                currentUser.IsMagicLinkAnonymous || currentUser.WidgetGuestContext
+                userPayload.ElevatedFrom ||
+                effectiveActor.IsMagicLinkAnonymous ||
+                effectiveActor.WidgetGuestContext
             );
             const allowHandoff = effectiveFollowHandoffs && (
                 !isGuestOrWidgetUser
@@ -698,6 +707,41 @@ export class RunAIAgentResolver extends ResolverBase {
                 statusPublisher.Dispose();
             }
         }
+    }
+
+    /**
+     * M6: Removes client-supplied cross-scope conversation, detail, channel, and run-chain keys
+     * from `data` whenever an agent run executes under widget-guest elevation (`ElevatedFrom`).
+     */
+    private stripCrossScopeIdsFromGuestData(
+        data: Record<string, unknown> | undefined,
+        allowedConversationId: string | undefined,
+        allowedConversationDetailId: string | undefined
+    ): Record<string, unknown> | undefined {
+        if (!data || typeof data !== 'object') {
+            return data;
+        }
+        const cleaned: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(data)) {
+            const lower = key.trim().toLowerCase();
+            if (lower === 'channelid' || lower === 'agentchannelid' || lower === 'lastrunid') {
+                continue;
+            }
+            if (lower === 'conversationid') {
+                if (typeof value === 'string' && allowedConversationId && UUIDsEqual(value, allowedConversationId)) {
+                    cleaned[key] = value;
+                }
+                continue;
+            }
+            if (lower === 'conversationdetailid') {
+                if (typeof value === 'string' && allowedConversationDetailId && UUIDsEqual(value, allowedConversationDetailId)) {
+                    cleaned[key] = value;
+                }
+                continue;
+            }
+            cleaned[key] = value;
+        }
+        return cleaned;
     }
 
     /**
@@ -1479,7 +1523,9 @@ export class RunAIAgentResolver extends ResolverBase {
             // with an open sub-agent consult continues that run rather than starting over: chain it
             // by LastRunID (the chat client never sends one) and, when the caller supplied no
             // payload, roll the prior run's FinalPayload into this run's start.
-            let effectiveLastRunId = lastRunId;
+            // M6: Ignore any client-supplied lastRunId for widget guests so a guest cannot chain
+            // onto another user's agent run under elevated systemUser execution.
+            let effectiveLastRunId = widgetElevation ? undefined : lastRunId;
             let effectiveAutoPopulate = autoPopulateLastRunPayload;
             if (!effectiveLastRunId) {
                 const chainable = await this.findChainablePredecessor(turn.ConversationId, effectiveAgentId, branchId, currentUser, p);

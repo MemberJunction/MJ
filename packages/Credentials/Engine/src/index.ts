@@ -9,6 +9,9 @@ export {
     DEFAULT_EXPIRATION_WARNING_WINDOW_MS,
     CredentialResolutionError,
     CredentialExpiredError,
+    CredentialInactiveError,
+    CredentialTypeMismatchError,
+    CredentialAccessDeniedError,
     CredentialNotFoundError,
     CredentialOwnerMismatchError,
     CredentialValuesUnreadableError

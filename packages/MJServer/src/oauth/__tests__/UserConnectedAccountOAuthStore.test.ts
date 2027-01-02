@@ -29,6 +29,8 @@ import {
     DefaultUserConnectedAccountOAuthStore,
     SetConnectedAccountOAuthReplayStore,
 } from '../UserConnectedAccountOAuthStore.js';
+import { ExecuteDisconnectConnectedAccountFlow } from '../connectedAccountOperations.js';
+import { ConnectedAccountOAuthError } from '../UserConnectedAccountOAuthHelpers.js';
 
 interface AccountRow {
     ID: string;
@@ -710,6 +712,138 @@ describe('DefaultUserConnectedAccountOAuthStore (In-Memory Stateful Relational S
         expect(db.Tokens.size).toBe(1);
         const remainingTokens = await store.ListUserTokensForRevocation(bobId, 'Google');
         expect(remainingTokens).toEqual([{ AccessToken: 'bob-access-1', RefreshToken: 'bob-refresh-1' }]);
+    });
+
+    it('H1: rejects cross-user disconnect by accountId AND rejects cross-type disconnect by accountId without revoking or mutating victim account', async () => {
+        const googleTypeId = '152F51CD-B915-4F9A-8294-38B677A2BCBD';
+        const slackTypeId = '5BD74A9F-AE6B-4B41-91C6-CEB34763F983';
+
+        const aliceGoogle = await store.UpsertConnectedAccountAndToken({
+            UserId: aliceId,
+            TypeId: googleTypeId,
+            TypeName: 'Google',
+            TypeCode: 'google',
+            Profile: {
+                ExternalAccountId: 'g-alice-h1',
+                ExternalEmail: 'alice@contoso.com',
+                DisplayName: 'Alice',
+                TenantId: 'contoso.com',
+            },
+            GrantedScopes: 'gmail.readonly',
+            AccessToken: 'alice-secret-access',
+            RefreshToken: 'alice-secret-refresh',
+            TokenType: 'Bearer',
+            ExpiresAt: new Date('2026-12-07T00:00:00Z'),
+        });
+
+        const bobUser: UserInfo = {
+            ID: bobId,
+            Name: 'Bob Attacker',
+            Email: 'bob@contoso.com',
+            IsActive: true,
+            Type: 'User',
+        } as UserInfo;
+
+        const aliceUser: UserInfo = {
+            ID: aliceId,
+            Name: 'Alice Victim',
+            Email: 'alice@contoso.com',
+            IsActive: true,
+            Type: 'User',
+        } as UserInfo;
+
+        const revokeSpy = vi.fn(async () => undefined);
+
+        // 1. Cross-user disconnect directly via store (even without ActingUser, where store previously fell back to systemUser)
+        await expect(
+            store.DisconnectUserAccount(bobId, {
+                TypeId: googleTypeId,
+                TypeName: 'Google',
+                AccountId: aliceGoogle.ConnectedAccountId,
+                RevokeAtProvider: revokeSpy,
+            })
+        ).rejects.toSatisfy(
+            (err: unknown) => err instanceof ConnectedAccountOAuthError && err.HttpStatus === 404
+        );
+
+        // 2. Cross-user disconnect via ExecuteDisconnectConnectedAccountFlow (authenticated POST /oauth/connected-accounts/google/disconnect)
+        await expect(
+            ExecuteDisconnectConnectedAccountFlow({
+                Store: store,
+                RawTypeCode: 'google',
+                User: bobUser,
+                AccountId: aliceGoogle.ConnectedAccountId,
+                RevokeTokensBestEffort: revokeSpy,
+            })
+        ).rejects.toSatisfy(
+            (err: unknown) => err instanceof ConnectedAccountOAuthError && err.HttpStatus === 404
+        );
+
+        // 3. Cross-type disconnect: Alice supplies her own Google accountId on the /slack/disconnect endpoint
+        await expect(
+            ExecuteDisconnectConnectedAccountFlow({
+                Store: store,
+                RawTypeCode: 'slack',
+                User: aliceUser,
+                AccountId: aliceGoogle.ConnectedAccountId,
+                RevokeTokensBestEffort: revokeSpy,
+            })
+        ).rejects.toSatisfy(
+            (err: unknown) => err instanceof ConnectedAccountOAuthError && err.HttpStatus === 404
+        );
+
+        // 4. Direct store cross-type disconnect with mismatched TypeId
+        await expect(
+            store.DisconnectUserAccount(aliceId, {
+                TypeId: slackTypeId,
+                TypeName: 'Slack',
+                AccountId: aliceGoogle.ConnectedAccountId,
+                ActingUser: aliceUser,
+                RevokeAtProvider: revokeSpy,
+            })
+        ).rejects.toSatisfy(
+            (err: unknown) => err instanceof ConnectedAccountOAuthError && err.HttpStatus === 404
+        );
+
+        // 5. ActingUser mismatch (non-system user attempting to pass another userId)
+        await expect(
+            store.DisconnectUserAccount(aliceId, {
+                TypeId: googleTypeId,
+                TypeName: 'Google',
+                AccountId: aliceGoogle.ConnectedAccountId,
+                ActingUser: bobUser,
+                RevokeAtProvider: revokeSpy,
+            })
+        ).rejects.toSatisfy(
+            (err: unknown) => err instanceof ConnectedAccountOAuthError && err.HttpStatus === 403
+        );
+
+        // Upstream provider revocation MUST NEVER have been invoked, and Alice's account & token remain untouched
+        expect(revokeSpy).not.toHaveBeenCalled();
+        expect(db.Accounts.get(aliceGoogle.ConnectedAccountId)?.Status).toBe('Connected');
+        expect(db.Tokens.size).toBe(1);
+
+        // 6. ListUserTokensForRevocation also enforces TypeId when AccountId is supplied
+        const wrongTypeTokens = await store.ListUserTokensForRevocation(aliceId, {
+            AccountId: aliceGoogle.ConnectedAccountId,
+            TypeId: slackTypeId,
+        });
+        expect(wrongTypeTokens).toEqual([]);
+
+        // 7. Legitimate owner disconnect with matching TypeId succeeds cleanly
+        const ok = await ExecuteDisconnectConnectedAccountFlow({
+            Store: store,
+            RawTypeCode: 'google',
+            User: aliceUser,
+            AccountId: aliceGoogle.ConnectedAccountId,
+            RevokeTokensBestEffort: revokeSpy,
+        });
+        expect(ok.Success).toBe(true);
+        expect(ok.DisconnectedCount).toBe(1);
+        expect(ok.PurgedTokenCount).toBe(1);
+        expect(revokeSpy).toHaveBeenCalledTimes(1);
+        expect(db.Accounts.get(aliceGoogle.ConnectedAccountId)?.Status).toBe('Disconnected');
+        expect(db.Tokens.size).toBe(0);
     });
 
     it('M1a: the losing save of a race reports a caller-safe sentence and a typed unique violation, never the SQL', () => {

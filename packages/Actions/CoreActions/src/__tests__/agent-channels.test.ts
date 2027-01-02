@@ -53,7 +53,7 @@ describe('ReplyInAgentChannelAction — ResolveChannel behavior', () => {
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
             RunView: vi.fn().mockResolvedValue({
                 Success: true,
-                Results: [{ ID: 'part-alice', UserID: alice.ID }],
+                Results: [{ ID: 'part-alice', UserID: alice.ID, Role: 'Initiator' }],
             }),
         } as Partial<RunView> as RunView);
     });

@@ -34,27 +34,37 @@ vi.mock('@memberjunction/actions', () => ({
 
 vi.mock('@memberjunction/global', () => ({
     RegisterClass: () => (target: unknown) => target,
+    UUIDsEqual: (a: string | null | undefined, b: string | null | undefined) =>
+        Boolean(a && b && a.trim().toLowerCase() === b.trim().toLowerCase()),
 }));
 
 /**
  * Stands in for `CredentialEngine`, which extends `BaseEngine` and reaches for a provider these
  * suites deliberately do not have.
  *
- * `rows` is what the engine has cached; `values` is what `getCredential` resolves to. Both are
- * settable per test. `getCredential` is a spy, so "did the credential path go through the engine"
+ * `rows` is what the engine has cached; `values` is what `GetCredential` resolves to. Both are
+ * settable per test. `GetCredential` is a spy, so "did the credential path go through the engine"
  * is itself an assertion — a regression to a raw `RunView` would show up as it never being called.
  */
 const credentialStore = {
-    rows: [] as Array<{ ID: string; Name: string; IsActive: boolean }>,
+    rows: [] as Array<{ ID: string; Name: string; IsActive: boolean; CredentialTypeID?: string; CredentialType?: string }>,
+    types: [
+        { ID: 'type-buffer', Name: 'Buffer' },
+        { ID: 'type-mcp', Name: 'MCP OAuth Token' },
+    ] as Array<{ ID: string; Name: string }>,
     values: {} as Record<string, string>,
     config: vi.fn(async () => undefined),
     getCredential: vi.fn(async () => ({ values: credentialStore.values })),
 };
 
+const permissionState = {
+    canReadCredentials: false,
+};
+
 /**
  * `CredentialEngine` is mocked, not exercised: it extends `BaseEngine` and reaches for a provider,
  * which these suites deliberately do not have. What IS asserted is that the credential path goes
- * THROUGH the engine — `getCredential` is a spy, so a regression back to a raw `RunView` would show
+ * THROUGH the engine — `GetCredential` is a spy, so a regression back to a raw `RunView` would show
  * up as this never being called.
  */
 vi.mock('@memberjunction/credentials', () => ({
@@ -64,23 +74,44 @@ vi.mock('@memberjunction/credentials', () => ({
       get Credentials() {
         return credentialStore.rows;
       },
+      get CredentialTypes() {
+        return credentialStore.types;
+      },
+      GetCredential: (...args: unknown[]) => credentialStore.getCredential(...args),
       getCredential: (...args: unknown[]) => credentialStore.getCredential(...args),
     },
   },
 }));
 
-vi.mock('@memberjunction/core', () => ({
-    UserInfo: class UserInfo {},
-    Metadata: vi.fn(),
-    LogStatus: vi.fn(),
-    LogError: vi.fn(),
-    RunView: class RunView {
-        public async RunView(params: { ExtraFilter?: string }): Promise<unknown> {
-            credentialView.filters.push(params.ExtraFilter ?? '');
-            return credentialView.reply;
-        }
-    },
-}));
+vi.mock('@memberjunction/core', () => {
+    const MetadataMock = vi.fn();
+    (MetadataMock as unknown as { Provider: unknown }).Provider = {
+        EntityByName: (name: string) =>
+            name.trim().toLowerCase() === 'mj: credentials'
+                ? {
+                      ID: 'cred-entity-id',
+                      Name: 'MJ: Credentials',
+                      CheckPermissions: () => permissionState.canReadCredentials,
+                  }
+                : undefined,
+    };
+    return {
+        UserInfo: class UserInfo {},
+        Metadata: MetadataMock,
+        EntityPermissionType: { Read: 'Read', Create: 'Create', Update: 'Update', Delete: 'Delete' },
+        IsAnonymousPrincipal: (u: { ID?: string; IsMagicLinkAnonymous?: boolean; WidgetGuestContext?: unknown } | null | undefined) =>
+            !u || u.IsMagicLinkAnonymous === true || Boolean(u.WidgetGuestContext) || u.ID === '273910DF-28F1-45C1-A8F8-6E9AD8E5F008',
+        IsOwnerOrSystemUser: (u: { ID?: string; Type?: string; IsOwner?: boolean } | null | undefined) =>
+            Boolean(u && (u.IsOwner === true || u.Type?.toLowerCase() === 'owner' || u.ID === 'ECAFCCEC-6A37-EF11-86D4-000D3A4E707E')),
+        LogStatus: vi.fn(),
+        LogError: vi.fn(),
+        RunView: class RunView {
+            public async RunView(): Promise<unknown> {
+                return { Success: true, Results: [] };
+            }
+        },
+    };
+});
 
 vi.mock('@memberjunction/core-entities', () => ({
     MJCompanyIntegrationEntity: class MJCompanyIntegrationEntity {},
@@ -140,12 +171,32 @@ class TestCreatePostAction extends BufferCreatePostAction {
 
 type Params = { Params: Array<{ Name: string; Type: string; Value: unknown }>; ContextUser: unknown };
 
-async function run(inputs: Record<string, unknown>, configure?: (a: TestCreatePostAction) => void) {
+const AUTHORIZED_OWNER_USER = {
+    ID: 'aaaaaaaa-1111-4111-8111-111111111111',
+    Name: 'Org Owner',
+    Email: 'owner@contoso.com',
+    Type: 'Owner',
+    IsOwner: true,
+};
+
+const UNPRIVILEGED_UI_USER = {
+    ID: 'bbbbbbbb-2222-4222-8222-222222222222',
+    Name: 'Regular UI User',
+    Email: 'ui@contoso.com',
+    Type: 'User',
+    IsOwner: false,
+};
+
+async function run(
+    inputs: Record<string, unknown>,
+    configure?: (a: TestCreatePostAction) => void,
+    contextUser: unknown = AUTHORIZED_OWNER_USER,
+) {
     const action = new TestCreatePostAction();
     configure?.(action);
     const params: Params = {
         Params: Object.entries(inputs).map(([Name, Value]) => ({ Name, Value, Type: 'Input' })),
-        ContextUser: {},
+        ContextUser: contextUser,
     };
     const result = await (action as unknown as {
         InternalRunAction(p: Params): Promise<{ Success: boolean; ResultCode?: string; Message?: string }>;
@@ -159,8 +210,17 @@ function mutationInput(action: TestCreatePostAction, index = 0): Record<string, 
 }
 
 /** An active credential the engine can resolve, carrying `values`. */
-function credentialRow(values: Record<string, string>, opts: { active?: boolean } = {}) {
-    credentialStore.rows = [{ ID: 'cred-1', Name: 'Employee Buffer', IsActive: opts.active !== false }];
+function credentialRow(
+    values: Record<string, string>,
+    opts: { active?: boolean; credentialTypeId?: string; credentialType?: string } = {},
+) {
+    credentialStore.rows = [{
+        ID: 'cred-1',
+        Name: 'Employee Buffer',
+        IsActive: opts.active !== false,
+        CredentialTypeID: opts.credentialTypeId ?? 'type-buffer',
+        CredentialType: opts.credentialType ?? 'Buffer',
+    }];
     credentialStore.values = values;
 }
 
@@ -169,6 +229,7 @@ const BASE = { CompanyIntegrationID: 'ci-1', ChannelIDs: ['chan-1'], Content: 'H
 beforeEach(() => {
     credentialStore.rows = [];
     credentialStore.values = {};
+    permissionState.canReadCredentials = false;
     credentialStore.config.mockClear();
     credentialStore.getCredential.mockClear();
 });
@@ -278,6 +339,69 @@ describe('Buffer CredentialID — acting as another identity', () => {
     it('advertises CredentialID as an input param', () => {
         const names = new TestCreatePostAction().Params.map(p => p.Name);
         expect(names).toContain('CredentialID');
+    });
+
+    it('F-05: rejects an unprivileged UI user attempting to hijack another user or org credential via CredentialID', async () => {
+        credentialRow({ accessToken: 'victim-personal-token' });
+        const { result, action } = await run({ ...BASE, CredentialID: 'cred-1' }, undefined, UNPRIVILEGED_UI_USER);
+        expect(result.Success).toBe(false);
+        expect(result.ResultCode).toBe('INSUFFICIENT_PERMISSIONS');
+        expect(action.Calls).toHaveLength(0);
+        expect(credentialStore.getCredential).not.toHaveBeenCalled();
+    });
+
+    it('F-05: permits a non-Owner user who holds explicit MJ: Credentials Read permission', async () => {
+        permissionState.canReadCredentials = true;
+        credentialRow({ accessToken: 'authorized-buffer-token' });
+        const { result, action } = await run({ ...BASE, CredentialID: 'cred-1' }, undefined, UNPRIVILEGED_UI_USER);
+        expect(result.Success).toBe(true);
+        expect(action.Calls[0].token).toBe('authorized-buffer-token');
+        expect(credentialStore.getCredential.mock.calls[0][1]).toMatchObject({
+            requireCallerAuthorization: true,
+            subsystem: 'Buffer',
+        });
+    });
+
+    it('F-05: rejects anonymous and impersonated callers supplying CredentialID', async () => {
+        credentialRow({ accessToken: 'secret-token' });
+        const anonResult = await run(
+            { ...BASE, CredentialID: 'cred-1' },
+            undefined,
+            { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008', IsMagicLinkAnonymous: true },
+        );
+        expect(anonResult.result.Success).toBe(false);
+        expect(anonResult.result.ResultCode).toBe('INSUFFICIENT_PERMISSIONS');
+
+        const impResult = await run(
+            { ...BASE, CredentialID: 'cred-1' },
+            undefined,
+            { ...AUTHORIZED_OWNER_USER, ImpersonationContext: { Mode: 'ActAs', TargetUserID: AUTHORIZED_OWNER_USER.ID } },
+        );
+        expect(impResult.result.Success).toBe(false);
+        expect(impResult.result.ResultCode).toBe('INSUFFICIENT_PERMISSIONS');
+        expect(credentialStore.getCredential).not.toHaveBeenCalled();
+    });
+
+    it('F-05: rejects a non-Buffer credential type (e.g. MCP OAuth Token) even when it carries an accessToken', async () => {
+        credentialRow(
+            { accessToken: 'victim-mcp-oauth-token' },
+            { credentialTypeId: 'type-mcp', credentialType: 'MCP OAuth Token' },
+        );
+        const { result, action } = await run({ ...BASE, CredentialID: 'cred-1' });
+        expect(result.Success).toBe(false);
+        expect(result.ResultCode).toBe('INVALID_CREDENTIAL');
+        expect(result.Message).toMatch(/not permitted for Buffer/);
+        expect(action.Calls).toHaveLength(0);
+        expect(credentialStore.getCredential).not.toHaveBeenCalled();
+    });
+
+    it('F-05: rejects a credential carrying another user ownerUserId', async () => {
+        credentialRow({ accessToken: 'other-user-token', ownerUserId: UNPRIVILEGED_UI_USER.ID });
+        const { result, action } = await run({ ...BASE, CredentialID: 'cred-1' });
+        expect(result.Success).toBe(false);
+        expect(result.ResultCode).toBe('INVALID_CREDENTIAL');
+        expect(result.Message).toMatch(/belongs to another user/);
+        expect(action.Calls).toHaveLength(0);
     });
 });
 

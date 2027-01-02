@@ -9,6 +9,7 @@ import type {
 } from '@memberjunction/core-entities';
 import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import { AgentWakeTriggerService } from '../AgentWakeTriggerService';
+import { RunWithInterAgentRequestScope } from '../helpers/InterAgentRequestScope';
 
 const runViewMock = vi.fn();
 const SYSTEM_USER_ID = '00000000-0000-0000-0000-0000000005E5';
@@ -288,11 +289,13 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
                 Comments: JSON.stringify(interAgentEnvelope),
             } as unknown as MJAIAgentRequestEntity;
 
-            const arrivalResult = await AgentWakeTriggerService.Instance.TriggerWakeOnIncomingInterAgentRequest(
-                incomingReq,
-                aliceUser,
-                provider,
-                FIXED_NOW
+            const arrivalResult = await RunWithInterAgentRequestScope(USER_ALICE_ID, USER_BOB_ID, () =>
+                AgentWakeTriggerService.Instance.TriggerWakeOnIncomingInterAgentRequest(
+                    incomingReq,
+                    aliceUser,
+                    provider,
+                    FIXED_NOW
+                )
             );
 
             expect(arrivalResult.triggered).toBe(true);
@@ -358,8 +361,11 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
                 }),
             } as unknown as MJAIAgentRequestEntity;
 
-            const result = await AgentWakeTriggerService.Instance.TriggerWakeOnIncomingInterAgentRequest(
-                legacyRequest, aliceUser, provider, FIXED_NOW);
+            const result = await RunWithInterAgentRequestScope(USER_ALICE_ID, USER_BOB_ID, () =>
+                AgentWakeTriggerService.Instance.TriggerWakeOnIncomingInterAgentRequest(
+                    legacyRequest, aliceUser, provider, FIXED_NOW
+                )
+            );
 
             expect(result.triggered).toBe(true);
             expect(savedRoutines[0].UserID).toBe(USER_BOB_ID);
@@ -393,11 +399,13 @@ describe('AgentWakeTriggerService (Stage 5 Deliverable 2 — Event-Driven Wake T
                 Comments: JSON.stringify(interAgentEnvelope),
             } as unknown as MJAIAgentRequestEntity;
 
-            const result = await AgentWakeTriggerService.Instance.TriggerWakeOnIncomingInterAgentRequest(
-                incomingReq,
-                aliceUser,
-                provider,
-                FIXED_NOW
+            const result = await RunWithInterAgentRequestScope(USER_ALICE_ID, USER_BOB_ID, () =>
+                AgentWakeTriggerService.Instance.TriggerWakeOnIncomingInterAgentRequest(
+                    incomingReq,
+                    aliceUser,
+                    provider,
+                    FIXED_NOW
+                )
             );
 
             expect(result.triggered).toBe(true);

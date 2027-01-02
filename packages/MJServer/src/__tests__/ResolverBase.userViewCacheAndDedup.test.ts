@@ -36,6 +36,8 @@ describe('ResolverBase & RunViewResolver UserViewEngine cache and ViewEntity for
             Name: 'Active Widgets',
             EntityID: 'entity-widgets',
             Entity: 'Widgets',
+            UserID: 'u-1',
+            IsShared: false,
             WhereClause: 'Status = 1',
             GridState: null,
             SortState: null,

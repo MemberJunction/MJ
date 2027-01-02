@@ -2,6 +2,7 @@ import { BaseAgent } from './base-agent';
 import { IsContradictionDecisionWithinPair, RetireAgentNoteAsync } from './canonical-note-protection';
 import { RegisterClass, CleanAndParseJSON, IsPlainObject, EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { UserInfo, RunView, RunQuery, LogError, LogStatus, LogStatusEx, IMetadataProvider, type IRunQueryProvider } from '@memberjunction/core';
+import { IsNonExtractableSystemOrGuestOwner } from './helpers/ElevatedGuestPrincipal';
 import { EnsureProviderScopedAICatalog, IsEngineBoundToProvider } from './learning/CanonLearningPromptUtils';
 import {
     ApplicationSettingEngine,
@@ -2047,12 +2048,14 @@ export class MemoryManagerAgent extends BaseAgent {
                     const sourceRun = origin.AgentRunId
                         ? await this.loadSourceRunScope(origin.AgentRunId, runCache, contextUser)
                         : null;
+                    const authoritativeOwnerUserId = sourceRun?.UserID ?? origin.OwnerUserId ?? null;
+                    if (IsNonExtractableSystemOrGuestOwner(authoritativeOwnerUserId)) { skipped++; continue; }
                     const normalizedConvId = origin.ConversationId ? NormalizeUUID(origin.ConversationId) : null;
                     const agentId: string | null = sourceRun?.AgentID ?? null;
                     const companyId: string | null = sourceRun?.CompanyID ?? null;
                     const scopeLevel = NormalizeExtractionScopeLevel(extracted.scopeLevel);
                     if (!scopeLevel) { skipped++; continue; }
-                    const userId: string | null = scopeLevel === 'user' ? (sourceRun?.UserID ?? origin.OwnerUserId ?? null) : null;
+                    const userId: string | null = scopeLevel === 'user' ? authoritativeOwnerUserId : null;
                     if (!HasRequiredAuthoritativeScope(scopeLevel, { AgentID: agentId, UserID: userId, CompanyID: companyId })) { skipped++; continue; }
                     const normalizedContent = (extracted.content || '').trim().toLowerCase();
                     const dedupeKey = `${agentId ? NormalizeUUID(agentId) : ''}|${userId ? NormalizeUUID(userId) : ''}|${companyId ? NormalizeUUID(companyId) : ''}|${normalizedContent}`;
@@ -4145,7 +4148,9 @@ export class MemoryManagerAgent extends BaseAgent {
                 const scopeLevel = NormalizeExtractionScopeLevel(extracted.scopeLevel);
                 if (!scopeLevel) { skipped++; continue; }
                 const resolvedCompanyId = sourceRun.CompanyID ?? null;
-                const resolvedUserId = scopeLevel === 'user' ? (sourceRun.UserID ?? origin.OwnerUserId ?? null) : null;
+                const authoritativeExampleOwnerUserId = sourceRun.UserID ?? origin.OwnerUserId ?? null;
+                if (IsNonExtractableSystemOrGuestOwner(authoritativeExampleOwnerUserId)) { skipped++; continue; }
+                const resolvedUserId = scopeLevel === 'user' ? authoritativeExampleOwnerUserId : null;
                 if (!HasRequiredAuthoritativeScope(scopeLevel, { AgentID: sourceRun.AgentID, UserID: resolvedUserId, CompanyID: resolvedCompanyId })) {
                     skipped++;
                     continue;

@@ -21,6 +21,7 @@ import {
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { IsServerSystemUser, ResolveMetadataProvider } from './ArtifactSecurityHookHelpers';
+import { VerifyCallerCanReadFile } from './fileAccessGuard';
 
 const FILE_ENTITY_RECORD_LINKS_ENTITY_NAME = 'MJ: File Entity Record Links';
 const ARTIFACT_RENDITIONS_ENTITY_NAME = 'MJ: Artifact Renditions';
@@ -151,6 +152,21 @@ export class MJFileEntityRecordLinkEntityServer extends MJFileEntityRecordLinkEn
         }
 
         if (keyFieldDirty) {
+            const rawFileId = typeof this.FileID === 'string' ? this.FileID.trim() : '';
+            if (rawFileId.length > 0) {
+                const fileReadCheck = await VerifyCallerCanReadFile(provider, rawFileId, effectiveActor);
+                if (!fileReadCheck.Allowed) {
+                    return RecordRestrictedEntitlementDenial(
+                        this,
+                        'MJFileEntityRecordLinkEntityServer',
+                        effectiveActor,
+                        fileReadCheck.Reason ??
+                            'Permission denied: caller does not have read access to the referenced FileID.',
+                        action
+                    );
+                }
+            }
+
             const reuseGuard = await CheckRestrictedFileIdReuseForEntityRecordLink(provider, {
                 FileID: this.FileID,
                 TargetEntityID: this.EntityID,

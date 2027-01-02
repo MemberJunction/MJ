@@ -1,9 +1,210 @@
-import { BaseEntity, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
-import { RegisterClass } from '@memberjunction/global';
+import {
+    BaseEntity,
+    BaseEntityResult,
+    CompositeKey,
+    EntityDeleteOptions,
+    EntitySaveOptions,
+    IEntityDataProvider,
+    IMetadataProvider,
+    LogError,
+    RegisterEntitySingleRecordReadChecker,
+    RunView,
+    RunViewParams,
+    UserInfo,
+    ValidationErrorInfo,
+    ValidationErrorType,
+    ValidationResult,
+    WellKnownUserSource,
+} from '@memberjunction/core';
+import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { MJAIAgentSessionBridgeEntity } from '@memberjunction/core-entities';
+import { UserCache } from '@memberjunction/generic-database-provider';
+import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
+import {
+    CreateProtectedEntityReadHooks,
+    IsProtectedHookExemptUser,
+    ProtectedRowDecision,
+    ReadProtectedRowStringField,
+    ResolveProtectedHookProvider,
+} from './ProtectedEntityReadHookHelper';
+
+export const AI_AGENT_SESSION_BRIDGES_ENTITY_NAME = 'MJ: AI Agent Session Bridges';
+const AI_AGENT_SESSIONS_ENTITY_NAME = 'MJ: AI Agent Sessions';
+
+/** Maximum unique AgentSessionIDs checked per batched ownership verification chunk. */
+const SESSION_BRIDGE_VERIFY_CHUNK_SIZE = 200;
+
+/** Fields on `MJ: AI Agent Session Bridges` that non-owner callers may not target with `'Use'` transaction variables. */
+const SESSION_BRIDGE_TX_VAR_GUARDED_FIELDS = ['ID', 'AgentSessionID'] as const;
 
 /** Bridge statuses that are terminal (the connection is over). */
 const TERMINAL_BRIDGE_STATUSES: ReadonlySet<string> = new Set<string>(['Disconnected', 'Failed']);
+
+function isMetadataProvider(
+    provider: IEntityDataProvider | null | undefined
+): provider is IEntityDataProvider & IMetadataProvider {
+    return Boolean(provider && 'ProviderType' in provider);
+}
+
+function isSystemOrOwnerUser(user: UserInfo | null | undefined): boolean {
+    if (!user) {
+        return false;
+    }
+    if (IsProtectedHookExemptUser(user, true)) {
+        return true;
+    }
+    return user.Type?.trim().toLowerCase() === 'owner';
+}
+
+async function resolveSessionLookupUser(provider: IMetadataProvider, fallbackActor: UserInfo): Promise<UserInfo> {
+    return (
+        (await WellKnownUserSource.Instance.GetSystemUser(provider)) ??
+        UserCache.Instance.GetSystemUser() ??
+        fallbackActor
+    );
+}
+
+async function loadOwnedSessionIds(
+    sessionIds: readonly string[],
+    contextUser: UserInfo,
+    provider: IMetadataProvider
+): Promise<UUIDSet | null> {
+    const validIds = Array.from(new Set(sessionIds.filter((id) => IsValidUUID(id))));
+    const owned = new UUIDSet();
+    if (validIds.length === 0) {
+        return owned;
+    }
+    const lookupUser = await resolveSessionLookupUser(provider, contextUser);
+    const batchParams: RunViewParams[] = [];
+    for (let offset = 0; offset < validIds.length; offset += SESSION_BRIDGE_VERIFY_CHUNK_SIZE) {
+        const chunk = validIds.slice(offset, offset + SESSION_BRIDGE_VERIFY_CHUNK_SIZE);
+        batchParams.push({
+            EntityName: AI_AGENT_SESSIONS_ENTITY_NAME,
+            ExtraFilter: `ID IN (${chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+            Fields: ['ID', 'UserID'],
+            ResultType: 'simple',
+            IgnoreMaxRows: true,
+            SkipTotalRowCount: true,
+        });
+    }
+    try {
+        const results = await RunView.FromMetadataProvider(provider).RunViews<{ ID?: string; UserID?: string | null }>(
+            batchParams,
+            lookupUser
+        );
+        if (!Array.isArray(results) || results.length !== batchParams.length) {
+            LogError('MJAIAgentSessionBridgeEntityServer: session ownership RunViews length mismatch; failing closed.');
+            return null;
+        }
+        for (const res of results) {
+            if (!res?.Success || !Array.isArray(res.Results)) {
+                LogError(
+                    `MJAIAgentSessionBridgeEntityServer: session ownership verification failed; failing closed: ${
+                        res?.ErrorMessage ?? 'unknown error'
+                    }`
+                );
+                return null;
+            }
+            for (const row of res.Results) {
+                if (row?.ID && row.UserID && UUIDsEqual(row.UserID, contextUser.ID)) {
+                    owned.Add(row.ID);
+                }
+            }
+        }
+        return owned;
+    } catch (error) {
+        LogError(
+            `MJAIAgentSessionBridgeEntityServer: session ownership verification threw; failing closed: ${
+                error instanceof Error ? error.message : String(error)
+            }`
+        );
+        return null;
+    }
+}
+
+/**
+ * Evaluates row-level ownership visibility for `MJ: AI Agent Session Bridges` (`F-09`).
+ * Non-System, non-Owner callers may only read bridges attached to an `MJ: AI Agent Sessions`
+ * row they own (`AIAgentSession.UserID === contextUser.ID`).
+ */
+export async function EvaluateAIAgentSessionBridgeRows(
+    rows: readonly unknown[],
+    _params: RunViewParams,
+    contextUser: UserInfo,
+    provider: IMetadataProvider
+): Promise<ProtectedRowDecision[]> {
+    if (rows.length === 0) {
+        return [];
+    }
+    if (isSystemOrOwnerUser(contextUser)) {
+        return rows.map(() => ({ Action: 'Keep' }));
+    }
+    if (!contextUser?.ID) {
+        return rows.map(() => ({ Action: 'Drop' }));
+    }
+
+    const sessionIds: string[] = [];
+    const rowSessionIds: Array<string | null> = [];
+    for (const row of rows) {
+        const sid = ReadProtectedRowStringField(row, 'AgentSessionID');
+        if (sid && IsValidUUID(sid)) {
+            sessionIds.push(sid);
+            rowSessionIds.push(sid);
+        } else {
+            rowSessionIds.push(null);
+        }
+    }
+
+    const ownedSessions = await loadOwnedSessionIds(sessionIds, contextUser, provider);
+    return rowSessionIds.map((sid) =>
+        sid && ownedSessions && ownedSessions.Has(sid) ? { Action: 'Keep' } : { Action: 'Drop' }
+    );
+}
+
+const sessionBridgeReadHooks = CreateProtectedEntityReadHooks({
+    EntityName: AI_AGENT_SESSION_BRIDGES_ENTITY_NAME,
+    LogTag: 'MJAIAgentSessionBridgeEntityServer',
+    ExemptOwners: true,
+    RequiredFields: () => ['ID', 'AgentSessionID'],
+    EvaluateRows: EvaluateAIAgentSessionBridgeRows,
+});
+
+export const AIAgentSessionBridgePreRunViewHook = sessionBridgeReadHooks.PreRunViewHook;
+export const AIAgentSessionBridgePostRunViewHook = sessionBridgeReadHooks.PostRunViewHook;
+
+/** Single-record read checker for GraphQL `MJAIAgentSessionBridge(ID)`. */
+export async function CheckSingleAIAgentSessionBridgeReadAccess(
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+    _entityName: string,
+    record: Record<string, unknown>
+): Promise<boolean> {
+    if (isSystemOrOwnerUser(contextUser)) {
+        return true;
+    }
+    const resolvedProvider = ResolveProtectedHookProvider(provider, contextUser);
+    if (!resolvedProvider) {
+        return false;
+    }
+    const decisions = await EvaluateAIAgentSessionBridgeRows(
+        [record],
+        { EntityName: AI_AGENT_SESSION_BRIDGES_ENTITY_NAME },
+        contextUser,
+        resolvedProvider
+    );
+    return decisions[0]?.Action === 'Keep';
+}
+
+/** Registers `PreRunView`, `PostRunView`, `PostRunViewProtectedEntity`, and single-record checker for `MJ: AI Agent Session Bridges`. Idempotent. */
+export function EnsureAIAgentSessionBridgeReadHookRegistered(): void {
+    sessionBridgeReadHooks.EnsureRegistered();
+    RegisterEntitySingleRecordReadChecker(
+        AI_AGENT_SESSION_BRIDGES_ENTITY_NAME,
+        CheckSingleAIAgentSessionBridgeReadAccess
+    );
+}
+
+EnsureAIAgentSessionBridgeReadHookRegistered();
 
 /**
  * Server-side `MJ: AI Agent Session Bridges` entity. The session IS the existing `AIAgentSession`;
@@ -27,8 +228,172 @@ const TERMINAL_BRIDGE_STATUSES: ReadonlySet<string> = new Set<string>(['Disconne
  */
 @RegisterClass(BaseEntity, 'MJ: AI Agent Session Bridges')
 export class MJAIAgentSessionBridgeEntityServer extends MJAIAgentSessionBridgeEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     /** Enable async validation so the cross-field coherence checks run. */
     public override get DefaultSkipAsyncValidation(): boolean {
+        return false;
+    }
+
+    public override async Load(
+        ID: string,
+        EntityRelationshipsToLoad?: string[]
+    ): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: AI Agent Session Bridges' has the single key ID
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
+    public override async InnerLoad(
+        compositeKey: CompositeKey,
+        EntityRelationshipsToLoad?: string[]
+    ): Promise<boolean> {
+        const loaded = await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+        if (!loaded) {
+            return false;
+        }
+        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        if (provider?.ProviderType !== 'Database') {
+            return true;
+        }
+        const actor = this.ContextCurrentUser;
+        if (isSystemOrOwnerUser(actor)) {
+            return true;
+        }
+        if (!actor?.ID || !(await this.callerOwnsParentSession(provider, actor, this.AgentSessionID))) {
+            this.NewRecord();
+            return false;
+        }
+        return true;
+    }
+
+    public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        if (provider?.ProviderType === 'Database') {
+            const actor = this.ContextCurrentUser;
+            const opType: 'create' | 'update' = this.IsSaved ? 'update' : 'create';
+            if (!isSystemOrOwnerUser(actor)) {
+                if (!actor?.ID) {
+                    return this.recordDenied(
+                        opType,
+                        'Authenticated user context is required to modify an AI Agent Session Bridge.'
+                    );
+                }
+                if (IsSetByTransactionVariable(this, SESSION_BRIDGE_TX_VAR_GUARDED_FIELDS)) {
+                    return this.recordDenied(
+                        opType,
+                        'Transaction variables cannot target ID or AgentSessionID on MJ: AI Agent Session Bridges.'
+                    );
+                }
+                const sessionField =
+                    typeof this.GetFieldByName === 'function' ? this.GetFieldByName('AgentSessionID') : null;
+                const oldSessionId =
+                    typeof sessionField?.OldValue === 'string' && sessionField.OldValue.trim().length > 0
+                        ? sessionField.OldValue.trim()
+                        : null;
+                const curSessionId =
+                    typeof this.AgentSessionID === 'string' && this.AgentSessionID.trim().length > 0
+                        ? this.AgentSessionID.trim()
+                        : null;
+                if (
+                    this.IsSaved &&
+                    sessionField?.Dirty &&
+                    oldSessionId &&
+                    (!curSessionId || !UUIDsEqual(oldSessionId, curSessionId))
+                ) {
+                    return this.recordDenied(
+                        'update',
+                        'AgentSessionID is immutable on an existing AI Agent Session Bridge.'
+                    );
+                }
+                const targetSessionId = (this.IsSaved ? oldSessionId : null) ?? curSessionId;
+                if (!targetSessionId || !(await this.callerOwnsParentSession(provider, actor, targetSessionId))) {
+                    return this.recordDenied(
+                        opType,
+                        'You can only create or modify session bridges belonging to your own AI Agent Sessions.'
+                    );
+                }
+            }
+        }
+        return super.Save(options);
+    }
+
+    public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        if (provider?.ProviderType === 'Database') {
+            const actor = this.ContextCurrentUser;
+            if (!isSystemOrOwnerUser(actor)) {
+                if (!actor?.ID) {
+                    return this.recordDenied(
+                        'delete',
+                        'Authenticated user context is required to delete an AI Agent Session Bridge.'
+                    );
+                }
+                const targetSessionId = await this.resolvePersistedSessionId(provider, actor);
+                if (!targetSessionId || !(await this.callerOwnsParentSession(provider, actor, targetSessionId))) {
+                    return this.recordDenied(
+                        'delete',
+                        'You can only delete session bridges belonging to your own AI Agent Sessions.'
+                    );
+                }
+            }
+        }
+        return super.Delete(options);
+    }
+
+    private async resolvePersistedSessionId(
+        provider: IMetadataProvider,
+        actor: UserInfo
+    ): Promise<string | null> {
+        const sessionField =
+            typeof this.GetFieldByName === 'function' ? this.GetFieldByName('AgentSessionID') : null;
+        if (typeof sessionField?.OldValue === 'string' && sessionField.OldValue.trim().length > 0) {
+            return sessionField.OldValue.trim();
+        }
+        if (this.ID && IsValidUUID(this.ID)) {
+            const lookupUser = await resolveSessionLookupUser(provider, actor);
+            const res = await RunView.FromMetadataProvider(provider).RunView<{ AgentSessionID?: string | null }>(
+                {
+                    EntityName: AI_AGENT_SESSION_BRIDGES_ENTITY_NAME,
+                    ExtraFilter: `ID='${EscapeSQLString(this.ID.trim())}'`,
+                    Fields: ['AgentSessionID'],
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple',
+                },
+                lookupUser
+            );
+            if (res.Success && res.Results.length > 0 && res.Results[0].AgentSessionID?.trim()) {
+                return res.Results[0].AgentSessionID.trim();
+            }
+        }
+        return typeof this.AgentSessionID === 'string' && this.AgentSessionID.trim().length > 0
+            ? this.AgentSessionID.trim()
+            : null;
+    }
+
+    private async callerOwnsParentSession(
+        provider: IMetadataProvider,
+        actor: UserInfo,
+        agentSessionId: string | null | undefined
+    ): Promise<boolean> {
+        const trimmed = typeof agentSessionId === 'string' ? agentSessionId.trim() : '';
+        if (!trimmed || !IsValidUUID(trimmed)) {
+            return false;
+        }
+        const owned = await loadOwnedSessionIds([trimmed], actor, provider);
+        return Boolean(owned && owned.Has(trimmed));
+    }
+
+    private recordDenied(type: 'create' | 'update' | 'delete', message: string): false {
+        const result = new BaseEntityResult();
+        result.Success = false;
+        result.Type = type;
+        result.Message = message;
+        result.StartedAt = new Date();
+        result.EndedAt = new Date();
+        this.RegisterResultHistoryEntry(result);
         return false;
     }
 

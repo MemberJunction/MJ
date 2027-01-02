@@ -19,9 +19,21 @@ import {
     ValidationResult,
     WellKnownUserSource,
 } from '@memberjunction/core';
-import { RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
-import { MJActionEntity, MJUserRoutineEntity, MJUserRoutineEntity_IRoutineWakeConfiguration, MJUserRoutineRecipientEntity, MJUserRoutineRunEntity } from '@memberjunction/core-entities';
+import { EscapeSQLString, IsValidUUID, RegisterClass, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import {
+    ComputeDirectAIAgentPermissions,
+    MJActionEntity,
+    type MJAIAgentEntity,
+    type MJAIAgentPermissionEntity,
+    MJUserRoutineEntity,
+    MJUserRoutineEntity_IRoutineWakeConfiguration,
+    MJUserRoutineRecipientEntity,
+    MJUserRoutineRunEntity,
+} from '@memberjunction/core-entities';
 import { CronExpressionHelper, ComputeRoutineNextRunAt } from '@memberjunction/scheduling-engine';
+
+/** Maximum depth when walking derived AI Agent `BaseAgentID` inheritance chains for routine `CanRun` checks. */
+const MAX_ROUTINE_AGENT_INHERITANCE_DEPTH = 5;
 
 type SqlParamValue = string | number | boolean | Date | null | undefined;
 type TimestampInput = Date | string | number | boolean | object | null | undefined;
@@ -511,12 +523,20 @@ export class MJUserRoutineEntityServer extends MJUserRoutineEntity {
 
     public override async ValidateAsync(): Promise<ValidationResult> {
         const result = await super.ValidateAsync();
-        if (this.TargetType !== 'Action' || !result.Success) return result;
+        if (!result.Success) return result;
         if (this.IsSaved && !['TargetType', 'TargetID', 'UserID'].some(name => this.GetFieldByName(name)?.Dirty)) return result;
-        if (!await this.ownerCanRunAction()) {
-            result.Errors.push(new ValidationErrorInfo('TargetID', 'The routine owner cannot run this action.',
-                this.TargetID, ValidationErrorType.Failure));
-            result.Success = false;
+        if (this.TargetType === 'Action') {
+            if (!await this.ownerCanRunAction()) {
+                result.Errors.push(new ValidationErrorInfo('TargetID', 'The routine owner cannot run this action.',
+                    this.TargetID, ValidationErrorType.Failure));
+                result.Success = false;
+            }
+        } else if (this.TargetType === 'Agent') {
+            if (!await this.ownerCanRunAgent()) {
+                result.Errors.push(new ValidationErrorInfo('TargetID', 'The routine owner cannot run this agent.',
+                    this.TargetID, ValidationErrorType.Failure));
+                result.Success = false;
+            }
         }
         return result;
     }
@@ -534,6 +554,93 @@ export class MJUserRoutineEntityServer extends MJUserRoutineEntity {
             const action = await provider.GetEntityObject<MJActionEntity>('MJ: Actions', reader);
             return await action.Load(this.TargetID) && action.Status === 'Active' &&
                 !await CheckActionRunAuthorization([action.ID], owner, provider, reader);
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * Enforces `M12`: verifies the prospective routine owner holds effective `CanRun` permission
+     * (including the `BaseAgentID` ancestor `CanRun` invariant) on an active target `MJ: AI Agents`
+     * row using provider-scoped reads so a user cannot schedule an agent they may only view.
+     */
+    private async ownerCanRunAgent(): Promise<boolean> {
+        const caller = this.ContextCurrentUser;
+        const id = this.UserID || (!this.IsSaved && caller?.ID);
+        const provider = this.ProviderToUse;
+        const targetAgentId = this.TargetID?.trim();
+        if (!id || !caller || !targetAgentId || !IsValidUUID(targetAgentId) || !(provider instanceof DatabaseProviderBase)) {
+            return false;
+        }
+        try {
+            const owner = UUIDsEqual(caller.ID, id) ? caller : await UserCache.Instance.FindUser({ ID: id });
+            if (!owner || !UUIDsEqual(owner.ID, id) || owner.IsActive === false) return false;
+            const reader = UserCache.Instance.GetSystemUser() ?? (await WellKnownUserSource.Instance.GetSystemUser(provider));
+            if (!reader) return false;
+
+            const rv = RunView.FromMetadataProvider(provider);
+            const agentChain: MJAIAgentEntity[] = [];
+            const visited = new UUIDSet();
+            let currentId: string | null = targetAgentId;
+
+            while (currentId && agentChain.length <= MAX_ROUTINE_AGENT_INHERITANCE_DEPTH) {
+                if (visited.Has(currentId) || !IsValidUUID(currentId)) {
+                    return false;
+                }
+                visited.Add(currentId);
+                const agentRes = await rv.RunView<MJAIAgentEntity>(
+                    {
+                        EntityName: 'MJ: AI Agents',
+                        ExtraFilter: `ID='${EscapeSQLString(currentId)}'`,
+                        MaxRows: 1,
+                        SkipTotalRowCount: true,
+                        ResultType: 'entity_object',
+                    },
+                    reader
+                );
+                if (!agentRes.Success || agentRes.Results.length === 0) {
+                    return false;
+                }
+                const agent = agentRes.Results[0];
+                agentChain.push(agent);
+                currentId = agent.BaseAgentID ?? null;
+            }
+            if (currentId !== null) {
+                return false;
+            }
+
+            const leafAgent = agentChain[0];
+            if (!leafAgent || leafAgent.Status !== 'Active') {
+                return false;
+            }
+
+            const idList = agentChain.map((a) => `'${EscapeSQLString(a.ID)}'`).join(',');
+            const permRes = await rv.RunView<MJAIAgentPermissionEntity>(
+                {
+                    EntityName: 'MJ: AI Agent Permissions',
+                    ExtraFilter: `AgentID IN (${idList})`,
+                    ResultType: 'entity_object',
+                },
+                reader
+            );
+            if (!permRes.Success) {
+                return false;
+            }
+
+            const userRoleIds = new UUIDSet(owner.UserRoles?.map((ur) => ur.RoleID) ?? []);
+            const direct = ComputeDirectAIAgentPermissions(leafAgent, permRes.Results, owner, userRoleIds);
+            if (!direct.canRun) {
+                return false;
+            }
+            // Ancestor CanRun invariant: effective canRun on any derived agent requires canRun
+            // on every ancestor along its BaseAgentID chain.
+            for (let i = 1; i < agentChain.length; i++) {
+                const ancPerms = ComputeDirectAIAgentPermissions(agentChain[i], permRes.Results, owner, userRoleIds);
+                if (!ancPerms.canRun) {
+                    return false;
+                }
+            }
+            return true;
         } catch {
             return false;
         }

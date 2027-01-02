@@ -1,0 +1,1081 @@
+-- ============================================================================
+-- MemberJunction PostgreSQL Migration — V202701020800__v6.3.x__Security_Hardening_RLS_Connected_Accounts_Inbox_COS.pg.sql
+-- Paired PostgreSQL migration matching:
+--   migrations/v6/V202701020800__v6.3.x__Security_Hardening_RLS_Connected_Accounts_Inbox_COS.sql
+-- ============================================================================
+
+CREATE SCHEMA IF NOT EXISTS __mj;
+SET search_path TO __mj, public;
+SET standard_conforming_strings = on;
+
+-- ============================================================================
+-- 1. Row-Level Security Filters (5 New + 5 Hardened)
+-- ============================================================================
+
+-- 1a. Feedback Reviewer: Rated Conversation Detail Ratings (F-43)
+UPDATE "__mj"."RowLevelSecurityFilter"
+SET "Name" = 'Feedback Reviewer: Rated Conversation Detail Ratings',
+    "Description" = 'Restricts Feedback Reviewer reads of MJ: Conversation Detail Ratings to ratings belonging to non-anchored, non-channel conversations.',
+    "FilterText" = 'EXISTS (SELECT 1 FROM [__mj].[ConversationDetail] [cd] INNER JOIN [__mj].[Conversation] [c] ON [c].[ID] = [cd].[ConversationID] WHERE [cd].[ID] = [ConversationDetailID] AND [c].[__mj_DeletedAt] IS NULL AND (([c].[AnchorType] IS NULL OR [c].[LinkedEntityID] IS NULL OR [c].[LinkedRecordID] IS NULL) AND ([c].[TypeID] IS NULL OR [c].[TypeID] <> ''09E7A069-DB29-4329-BB29-4DF8CB998D94'')))',
+    "PlatformVariants" = '{"FilterText":{"postgresql":"EXISTS (SELECT 1 FROM \"__mj\".\"ConversationDetail\" cd INNER JOIN \"__mj\".\"Conversation\" c ON c.\"ID\" = cd.\"ConversationID\" WHERE cd.\"ID\" = \"ConversationDetailID\" AND c.\"__mj_DeletedAt\" IS NULL AND ((c.\"AnchorType\" IS NULL OR c.\"LinkedEntityID\" IS NULL OR c.\"LinkedRecordID\" IS NULL) AND (c.\"TypeID\" IS NULL OR c.\"TypeID\" <> ''09E7A069-DB29-4329-BB29-4DF8CB998D94'')))"},"_meta":{"translatedBy":"generator","sourceDialect":"sqlserver","verified":true}}'
+WHERE "ID" = 'DE40784D-30A5-439D-B96E-7C595AC5821F'::uuid;
+
+INSERT INTO "__mj"."RowLevelSecurityFilter" ("ID", "Name", "Description", "FilterText", "PlatformVariants")
+SELECT
+    'DE40784D-30A5-439D-B96E-7C595AC5821F'::uuid,
+    'Feedback Reviewer: Rated Conversation Detail Ratings',
+    'Restricts Feedback Reviewer reads of MJ: Conversation Detail Ratings to ratings belonging to non-anchored, non-channel conversations.',
+    'EXISTS (SELECT 1 FROM [__mj].[ConversationDetail] [cd] INNER JOIN [__mj].[Conversation] [c] ON [c].[ID] = [cd].[ConversationID] WHERE [cd].[ID] = [ConversationDetailID] AND [c].[__mj_DeletedAt] IS NULL AND (([c].[AnchorType] IS NULL OR [c].[LinkedEntityID] IS NULL OR [c].[LinkedRecordID] IS NULL) AND ([c].[TypeID] IS NULL OR [c].[TypeID] <> ''09E7A069-DB29-4329-BB29-4DF8CB998D94'')))',
+    '{"FilterText":{"postgresql":"EXISTS (SELECT 1 FROM \"__mj\".\"ConversationDetail\" cd INNER JOIN \"__mj\".\"Conversation\" c ON c.\"ID\" = cd.\"ConversationID\" WHERE cd.\"ID\" = \"ConversationDetailID\" AND c.\"__mj_DeletedAt\" IS NULL AND ((c.\"AnchorType\" IS NULL OR c.\"LinkedEntityID\" IS NULL OR c.\"LinkedRecordID\" IS NULL) AND (c.\"TypeID\" IS NULL OR c.\"TypeID\" <> ''09E7A069-DB29-4329-BB29-4DF8CB998D94'')))"},"_meta":{"translatedBy":"generator","sourceDialect":"sqlserver","verified":true}}'
+WHERE NOT EXISTS (
+    SELECT 1 FROM "__mj"."RowLevelSecurityFilter" WHERE "ID" = 'DE40784D-30A5-439D-B96E-7C595AC5821F'::uuid
+);
+
+-- 1b. UI: Own Agent Channel Policy Rules (F-07)
+UPDATE "__mj"."RowLevelSecurityFilter"
+SET "Name" = 'UI: Own Agent Channel Policy Rules',
+    "Description" = 'Restricts MJ: AI Agent Channel Policy Rules strictly to policy rules belonging to the calling user''s own AI Agent User Policy.',
+    "FilterText" = 'EXISTS (SELECT 1 FROM [__mj].[AIAgentUserPolicyCommunicationChannel] [ch] INNER JOIN [__mj].[AIAgentUserPolicy] [p] ON [p].[ID] = [ch].[AgentUserPolicyID] WHERE [ch].[ID] = [AgentUserPolicyCommunicationChannelID] AND [p].[UserID] = ''{{UserID}}'')',
+    "PlatformVariants" = '{"FilterText":{"postgresql":"EXISTS (SELECT 1 FROM \"__mj\".\"AIAgentUserPolicyCommunicationChannel\" ch INNER JOIN \"__mj\".\"AIAgentUserPolicy\" p ON p.\"ID\" = ch.\"AgentUserPolicyID\" WHERE ch.\"ID\" = \"AgentUserPolicyCommunicationChannelID\" AND p.\"UserID\" = ''{{UserID}}'')"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE "ID" = '182F0828-4D2B-4361-8625-AA8772895B60'::uuid;
+
+INSERT INTO "__mj"."RowLevelSecurityFilter" ("ID", "Name", "Description", "FilterText", "PlatformVariants")
+SELECT
+    '182F0828-4D2B-4361-8625-AA8772895B60'::uuid,
+    'UI: Own Agent Channel Policy Rules',
+    'Restricts MJ: AI Agent Channel Policy Rules strictly to policy rules belonging to the calling user''s own AI Agent User Policy.',
+    'EXISTS (SELECT 1 FROM [__mj].[AIAgentUserPolicyCommunicationChannel] [ch] INNER JOIN [__mj].[AIAgentUserPolicy] [p] ON [p].[ID] = [ch].[AgentUserPolicyID] WHERE [ch].[ID] = [AgentUserPolicyCommunicationChannelID] AND [p].[UserID] = ''{{UserID}}'')',
+    '{"FilterText":{"postgresql":"EXISTS (SELECT 1 FROM \"__mj\".\"AIAgentUserPolicyCommunicationChannel\" ch INNER JOIN \"__mj\".\"AIAgentUserPolicy\" p ON p.\"ID\" = ch.\"AgentUserPolicyID\" WHERE ch.\"ID\" = \"AgentUserPolicyCommunicationChannelID\" AND p.\"UserID\" = ''{{UserID}}'')"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE NOT EXISTS (
+    SELECT 1 FROM "__mj"."RowLevelSecurityFilter" WHERE "ID" = '182F0828-4D2B-4361-8625-AA8772895B60'::uuid
+);
+
+-- 1c. UI: Own Agent Session Bridges (F-09)
+UPDATE "__mj"."RowLevelSecurityFilter"
+SET "Name" = 'UI: Own Agent Session Bridges',
+    "Description" = 'Restricts MJ: AI Agent Session Bridges strictly to bridges attached to an AI Agent Session owned by the calling user.',
+    "FilterText" = 'EXISTS (SELECT 1 FROM [__mj].[AIAgentSession] [s] WHERE [s].[ID] = [AgentSessionID] AND [s].[UserID] = ''{{UserID}}'')',
+    "PlatformVariants" = '{"FilterText":{"postgresql":"EXISTS (SELECT 1 FROM \"__mj\".\"AIAgentSession\" s WHERE s.\"ID\" = \"AgentSessionID\" AND s.\"UserID\" = ''{{UserID}}'')"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE "ID" = 'EA73F6E6-1BB8-4133-A62E-FA55EFF4294D'::uuid;
+
+INSERT INTO "__mj"."RowLevelSecurityFilter" ("ID", "Name", "Description", "FilterText", "PlatformVariants")
+SELECT
+    'EA73F6E6-1BB8-4133-A62E-FA55EFF4294D'::uuid,
+    'UI: Own Agent Session Bridges',
+    'Restricts MJ: AI Agent Session Bridges strictly to bridges attached to an AI Agent Session owned by the calling user.',
+    'EXISTS (SELECT 1 FROM [__mj].[AIAgentSession] [s] WHERE [s].[ID] = [AgentSessionID] AND [s].[UserID] = ''{{UserID}}'')',
+    '{"FilterText":{"postgresql":"EXISTS (SELECT 1 FROM \"__mj\".\"AIAgentSession\" s WHERE s.\"ID\" = \"AgentSessionID\" AND s.\"UserID\" = ''{{UserID}}'')"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE NOT EXISTS (
+    SELECT 1 FROM "__mj"."RowLevelSecurityFilter" WHERE "ID" = 'EA73F6E6-1BB8-4133-A62E-FA55EFF4294D'::uuid
+);
+
+-- 1d. UI: Own Calendar Availability Accounts (M1)
+UPDATE "__mj"."RowLevelSecurityFilter"
+SET "Name" = 'UI: Own Calendar Availability Accounts',
+    "Description" = 'Restricts Calendar Availability Accounts and Projections strictly to rows owned by the calling user.',
+    "FilterText" = '[OwnerUserID] = ''{{UserID}}''',
+    "PlatformVariants" = '{"FilterText":{"postgresql":"\"OwnerUserID\" = ''{{UserID}}''"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE "ID" = 'D7D5D8DF-4D64-4F6D-8326-CE6105FA72A2'::uuid;
+
+INSERT INTO "__mj"."RowLevelSecurityFilter" ("ID", "Name", "Description", "FilterText", "PlatformVariants")
+SELECT
+    'D7D5D8DF-4D64-4F6D-8326-CE6105FA72A2'::uuid,
+    'UI: Own Calendar Availability Accounts',
+    'Restricts Calendar Availability Accounts and Projections strictly to rows owned by the calling user.',
+    '[OwnerUserID] = ''{{UserID}}''',
+    '{"FilterText":{"postgresql":"\"OwnerUserID\" = ''{{UserID}}''"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE NOT EXISTS (
+    SELECT 1 FROM "__mj"."RowLevelSecurityFilter" WHERE "ID" = 'D7D5D8DF-4D64-4F6D-8326-CE6105FA72A2'::uuid
+);
+
+-- 1e. UI: Accessible Resource Permissions (F-21)
+UPDATE "__mj"."RowLevelSecurityFilter"
+SET "Name" = 'UI: Accessible Resource Permissions',
+    "Description" = 'Restricts MJ: Resource Permissions reads to rows targeting the caller or their roles, rows shared by the caller, or rows for Conversations/Projects owned by the caller.',
+    "FilterText" = '([UserID] = ''{{UserID}}'' OR [SharedByUserID] = ''{{UserID}}'' OR ([Type] = N''Role'' AND [RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''81D4BC3D-9FEB-EF11-B01A-286B35C04427'' AND EXISTS (SELECT 1 FROM [__mj].[Conversation] [c] WHERE LOWER(CAST([c].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [c].[UserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''88D0DF27-AF8F-43AC-9EC4-2AC314F49355'' AND EXISTS (SELECT 1 FROM [__mj].[Project] [p] WHERE LOWER(CAST([p].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [p].[OwnerUserID] = ''{{UserID}}'')))',
+    "PlatformVariants" = '{"FilterText":{"postgresql":"(\"UserID\" = ''{{UserID}}'' OR \"SharedByUserID\" = ''{{UserID}}'' OR (\"Type\" = ''Role'' AND \"RoleID\" IN (SELECT ur.\"RoleID\" FROM \"__mj\".\"UserRole\" ur WHERE ur.\"UserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''81D4BC3D-9FEB-EF11-B01A-286B35C04427'' AND EXISTS (SELECT 1 FROM \"__mj\".\"Conversation\" c WHERE LOWER(c.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND c.\"UserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''88D0DF27-AF8F-43AC-9EC4-2AC314F49355'' AND EXISTS (SELECT 1 FROM \"__mj\".\"Project\" p WHERE LOWER(p.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND p.\"OwnerUserID\" = ''{{UserID}}'')))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE "ID" = '984D4A9B-4A61-44D9-A45B-B32B7E8BFD9A'::uuid;
+
+INSERT INTO "__mj"."RowLevelSecurityFilter" ("ID", "Name", "Description", "FilterText", "PlatformVariants")
+SELECT
+    '984D4A9B-4A61-44D9-A45B-B32B7E8BFD9A'::uuid,
+    'UI: Accessible Resource Permissions',
+    'Restricts MJ: Resource Permissions reads to rows targeting the caller or their roles, rows shared by the caller, or rows for Conversations/Projects owned by the caller.',
+    '([UserID] = ''{{UserID}}'' OR [SharedByUserID] = ''{{UserID}}'' OR ([Type] = N''Role'' AND [RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''81D4BC3D-9FEB-EF11-B01A-286B35C04427'' AND EXISTS (SELECT 1 FROM [__mj].[Conversation] [c] WHERE LOWER(CAST([c].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [c].[UserID] = ''{{UserID}}'')) OR ([ResourceTypeID] = ''88D0DF27-AF8F-43AC-9EC4-2AC314F49355'' AND EXISTS (SELECT 1 FROM [__mj].[Project] [p] WHERE LOWER(CAST([p].[ID] AS NVARCHAR(36))) = LOWER([ResourceRecordID]) AND [p].[OwnerUserID] = ''{{UserID}}'')))',
+    '{"FilterText":{"postgresql":"(\"UserID\" = ''{{UserID}}'' OR \"SharedByUserID\" = ''{{UserID}}'' OR (\"Type\" = ''Role'' AND \"RoleID\" IN (SELECT ur.\"RoleID\" FROM \"__mj\".\"UserRole\" ur WHERE ur.\"UserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''81D4BC3D-9FEB-EF11-B01A-286B35C04427'' AND EXISTS (SELECT 1 FROM \"__mj\".\"Conversation\" c WHERE LOWER(c.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND c.\"UserID\" = ''{{UserID}}'')) OR (\"ResourceTypeID\" = ''88D0DF27-AF8F-43AC-9EC4-2AC314F49355'' AND EXISTS (SELECT 1 FROM \"__mj\".\"Project\" p WHERE LOWER(p.\"ID\"::text) = LOWER(\"ResourceRecordID\") AND p.\"OwnerUserID\" = ''{{UserID}}'')))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE NOT EXISTS (
+    SELECT 1 FROM "__mj"."RowLevelSecurityFilter" WHERE "ID" = '984D4A9B-4A61-44D9-A45B-B32B7E8BFD9A'::uuid
+);
+
+-- 1f. Harden UI: Agent Channel Participant Create (F-01 / H2)
+UPDATE "__mj"."RowLevelSecurityFilter"
+SET "Description" = 'Restricts creating AgentChannelParticipant rows strictly to the owning channel creator or an existing Initiator participant (blocks arbitrary self-enrollment).',
+    "FilterText" = '([AgentChannelID] IN (SELECT [c].[ID] FROM [__mj].[Conversation] [c] WHERE [c].[__mj_DeletedAt] IS NULL) AND ''273910DF-28F1-45C1-A8F8-6E9AD8E5F008'' <> ''{{UserID}}'' AND ''{{IsAnonymous}}'' <> ''1'' AND ([AgentChannelID] IN (SELECT [c].[ID] FROM [__mj].[Conversation] [c] WHERE [c].[UserID] = ''{{UserID}}'' AND [c].[__mj_DeletedAt] IS NULL) OR [AgentChannelID] IN (SELECT [acp].[AgentChannelID] FROM [__mj].[AgentChannelParticipant] [acp] WHERE [acp].[UserID] = ''{{UserID}}'' AND [acp].[Role] = N''Initiator'')))',
+    "PlatformVariants" = '{"FilterText":{"postgresql":"(\"AgentChannelID\" IN (SELECT c.\"ID\" FROM \"__mj\".\"Conversation\" c WHERE c.\"__mj_DeletedAt\" IS NULL) AND ''273910DF-28F1-45C1-A8F8-6E9AD8E5F008'' <> ''{{UserID}}'' AND ''{{IsAnonymous}}'' <> ''1'' AND (\"AgentChannelID\" IN (SELECT c.\"ID\" FROM \"__mj\".\"Conversation\" c WHERE c.\"UserID\" = ''{{UserID}}'' AND c.\"__mj_DeletedAt\" IS NULL) OR \"AgentChannelID\" IN (SELECT acp.\"AgentChannelID\" FROM \"__mj\".\"AgentChannelParticipant\" acp WHERE acp.\"UserID\" = ''{{UserID}}'' AND acp.\"Role\" = ''Initiator'')))"},"_meta":{"translatedBy":"generator","sourceDialect":"sqlserver","verified":true}}'
+WHERE "ID" = '77BDB024-9D7F-4F50-92D6-139BD7F14551'::uuid;
+
+-- 1g. Harden UI: Accessible AI Agent Notes (F-03)
+UPDATE "__mj"."RowLevelSecurityFilter"
+SET "Description" = 'Restricts MJ: AI Agent Notes reads to the current user''s own personal notes (UserID = ''{{UserID}}''), truly global unscoped notes (UserID IS NULL AND PrimaryScopeRecordID IS NULL AND SourceConversationID IS NULL) with no AgentID or an AI Agent readable by the current user, Owner-type users, and the System user.',
+    "FilterText" = '([UserID] = ''{{UserID}}'' OR ([UserID] IS NULL AND [PrimaryScopeRecordID] IS NULL AND [SourceConversationID] IS NULL AND ([AgentID] IS NULL OR EXISTS (SELECT 1 FROM [__mj].[AIAgent] [a] WHERE [a].[ID] = [AgentID] AND ([a].[OwnerUserID] = ''{{UserID}}'' OR EXISTS (SELECT 1 FROM [__mj].[AIAgentPermission] [ap] WHERE [ap].[AgentID] = [a].[ID] AND ([ap].[CanView] = 1 OR [ap].[CanRun] = 1 OR [ap].[CanEdit] = 1 OR [ap].[CanDelete] = 1 OR [ap].[CanInstantiate] = 1) AND (([ap].[Type] = N''Everyone'' AND EXISTS (SELECT 1 FROM [__mj].[User] [eu] WHERE [eu].[ID] = ''{{UserID}}'' AND [eu].[ID] <> ''273910DF-28F1-45C1-A8F8-6E9AD8E5F008'' AND ''{{IsAnonymous}}'' <> ''1'')) OR [ap].[UserID] = ''{{UserID}}'' OR [ap].[RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = ''{{UserID}}''))))))) OR EXISTS (SELECT 1 FROM [__mj].[User] [u] WHERE [u].[ID] = ''{{UserID}}'' AND ''{{IsAnonymous}}'' <> ''1'' AND (LTRIM(RTRIM([u].[Type])) = ''Owner'' OR [u].[ID] = ''ECAFCCEC-6A37-EF11-86D4-000D3A4E707E'')))',
+    "PlatformVariants" = '{"FilterText":{"postgresql":"(\"UserID\" = ''{{UserID}}'' OR (\"UserID\" IS NULL AND \"PrimaryScopeRecordID\" IS NULL AND \"SourceConversationID\" IS NULL AND (\"AgentID\" IS NULL OR EXISTS (SELECT 1 FROM \"__mj\".\"AIAgent\" a WHERE a.\"ID\" = \"AgentID\" AND (a.\"OwnerUserID\" = ''{{UserID}}'' OR EXISTS (SELECT 1 FROM \"__mj\".\"AIAgentPermission\" ap WHERE ap.\"AgentID\" = a.\"ID\" AND (ap.\"CanView\" = TRUE OR ap.\"CanRun\" = TRUE OR ap.\"CanEdit\" = TRUE OR ap.\"CanDelete\" = TRUE OR ap.\"CanInstantiate\" = TRUE) AND ((ap.\"Type\" = ''Everyone'' AND EXISTS (SELECT 1 FROM \"__mj\".\"User\" eu WHERE eu.\"ID\" = ''{{UserID}}'' AND eu.\"ID\" <> ''273910DF-28F1-45C1-A8F8-6E9AD8E5F008'' AND ''{{IsAnonymous}}'' <> ''1'')) OR ap.\"UserID\" = ''{{UserID}}'' OR ap.\"RoleID\" IN (SELECT ur.\"RoleID\" FROM \"__mj\".\"UserRole\" ur WHERE ur.\"UserID\" = ''{{UserID}}''))))))) OR EXISTS (SELECT 1 FROM \"__mj\".\"User\" u WHERE u.\"ID\" = ''{{UserID}}'' AND ''{{IsAnonymous}}'' <> ''1'' AND (BTRIM(u.\"Type\") = ''Owner'' OR u.\"ID\" = ''ECAFCCEC-6A37-EF11-86D4-000D3A4E707E'')))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE "ID" = '49E3DE3F-6C49-41E5-8A42-E9F12B8C8655'::uuid;
+
+-- 1h. Harden Unified Inbox RLS filters (F-15 / M3 / M4)
+UPDATE "__mj"."RowLevelSecurityFilter"
+SET "Description" = 'Restricts raw UI reads, creates, updates, and deletes on Inbox threads and messages strictly to the owning user AND an owned non-shared InboxAccount (blocks cross-account spoofing and Org Shared access).',
+    "FilterText" = '([OwnerUserID] = ''{{UserID}}'' AND EXISTS (SELECT 1 FROM [__mj].[InboxAccount] [a] WHERE [a].[ID] = [AccountID] AND [a].[OwnerUserID] = ''{{UserID}}'' AND [a].[AccountScope] <> N''Org Shared''))',
+    "PlatformVariants" = '{"FilterText":{"postgresql":"(\"OwnerUserID\" = ''{{UserID}}'' AND EXISTS (SELECT 1 FROM \"__mj\".\"InboxAccount\" a WHERE a.\"ID\" = \"AccountID\" AND a.\"OwnerUserID\" = ''{{UserID}}'' AND a.\"AccountScope\" <> ''Org Shared''))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE "ID" = 'AD7F9CD1-A591-432E-B083-E9B66F0772FD'::uuid;
+
+UPDATE "__mj"."RowLevelSecurityFilter"
+SET "Description" = 'Restricts UI Create/Update/Delete on Inbox accounts strictly to the caller''s own Personal scope rows without direct CredentialID or AgentID binding (prevents Org Shared/Native Virtual self-promotion, credential hijacking, and agent-mailbox hijacking).',
+    "FilterText" = '([OwnerUserID] = ''{{UserID}}'' AND [AccountScope] = N''Personal'' AND [CredentialID] IS NULL AND [AgentID] IS NULL)',
+    "PlatformVariants" = '{"FilterText":{"postgresql":"(\"OwnerUserID\" = ''{{UserID}}'' AND \"AccountScope\" = ''Personal'' AND \"CredentialID\" IS NULL AND \"AgentID\" IS NULL)"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE "ID" = 'E29CEB13-049F-4A9C-AC16-D5DAAB4DEEF5'::uuid;
+
+UPDATE "__mj"."RowLevelSecurityFilter"
+SET "Description" = 'Restricts raw UI reads and writes of Inbox Entity Links strictly to ResolvedForUserID = ''{{UserID}}'' on an owned non-shared InboxThread/InboxAccount (Shared Snapshots are exposed through server operations after live target-record RLS/FLS verification).',
+    "FilterText" = '([ResolvedForUserID] = ''{{UserID}}'' AND EXISTS (SELECT 1 FROM [__mj].[InboxThread] [t] INNER JOIN [__mj].[InboxAccount] [a] ON [a].[ID] = [t].[AccountID] WHERE [t].[ID] = [ThreadID] AND [t].[OwnerUserID] = ''{{UserID}}'' AND [a].[OwnerUserID] = ''{{UserID}}'' AND [a].[AccountScope] <> N''Org Shared''))',
+    "PlatformVariants" = '{"FilterText":{"postgresql":"(\"ResolvedForUserID\" = ''{{UserID}}'' AND EXISTS (SELECT 1 FROM \"__mj\".\"InboxThread\" t INNER JOIN \"__mj\".\"InboxAccount\" a ON a.\"ID\" = t.\"AccountID\" WHERE t.\"ID\" = \"ThreadID\" AND t.\"OwnerUserID\" = ''{{UserID}}'' AND a.\"OwnerUserID\" = ''{{UserID}}'' AND a.\"AccountScope\" <> ''Org Shared''))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+WHERE "ID" = '38C18DD1-A2C4-416C-92A8-91237263B8F4'::uuid;
+
+-- ============================================================================
+-- 2. EntityPermission Hardening
+-- ============================================================================
+
+-- 2a. M1: Lock down MJ: Calendar Availability Accounts & Projections
+UPDATE "__mj"."EntityPermission" AS ep
+SET "CanRead" = FALSE, "CanCreate" = FALSE, "CanUpdate" = FALSE, "CanDelete" = FALSE,
+    "ReadRLSFilterID" = 'D7D5D8DF-4D64-4F6D-8326-CE6105FA72A2'::uuid,
+    "CreateRLSFilterID" = 'D7D5D8DF-4D64-4F6D-8326-CE6105FA72A2'::uuid,
+    "UpdateRLSFilterID" = 'D7D5D8DF-4D64-4F6D-8326-CE6105FA72A2'::uuid,
+    "DeleteRLSFilterID" = 'D7D5D8DF-4D64-4F6D-8326-CE6105FA72A2'::uuid
+FROM "__mj"."Entity" AS e
+WHERE e."ID" = ep."EntityID"
+  AND e."Name" IN ('MJ: Calendar Availability Accounts', 'MJ: Calendar Availability Projections')
+  AND ep."RoleID" IN (
+      'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
+      'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
+      'DFAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
+  );
+
+INSERT INTO "__mj"."EntityPermission" (
+    "EntityID", "RoleID", "Type", "CanRead", "CanCreate", "CanUpdate", "CanDelete",
+    "ReadRLSFilterID", "CreateRLSFilterID", "UpdateRLSFilterID", "DeleteRLSFilterID"
+)
+SELECT e."ID", r."ID", 'Allow', FALSE, FALSE, FALSE, FALSE,
+       'D7D5D8DF-4D64-4F6D-8326-CE6105FA72A2'::uuid,
+       'D7D5D8DF-4D64-4F6D-8326-CE6105FA72A2'::uuid,
+       'D7D5D8DF-4D64-4F6D-8326-CE6105FA72A2'::uuid,
+       'D7D5D8DF-4D64-4F6D-8326-CE6105FA72A2'::uuid
+FROM "__mj"."Entity" AS e
+INNER JOIN "__mj"."Role" AS r ON r."ID" IN (
+    'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
+    'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
+    'DFAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
+)
+WHERE e."Name" IN ('MJ: Calendar Availability Accounts', 'MJ: Calendar Availability Projections')
+  AND NOT EXISTS (
+      SELECT 1 FROM "__mj"."EntityPermission" AS ep
+      WHERE ep."EntityID" = e."ID" AND ep."RoleID" = r."ID" AND ep."Type" = 'Allow'
+  );
+
+-- 2b. F-07: MJ: AI Agent Channel Policy Rules
+UPDATE "__mj"."EntityPermission" AS ep
+SET "CanRead" = TRUE, "CanCreate" = TRUE, "CanUpdate" = TRUE, "CanDelete" = TRUE,
+    "ReadRLSFilterID" = '182F0828-4D2B-4361-8625-AA8772895B60'::uuid,
+    "CreateRLSFilterID" = '182F0828-4D2B-4361-8625-AA8772895B60'::uuid,
+    "UpdateRLSFilterID" = '182F0828-4D2B-4361-8625-AA8772895B60'::uuid,
+    "DeleteRLSFilterID" = '182F0828-4D2B-4361-8625-AA8772895B60'::uuid
+FROM "__mj"."Entity" AS e
+WHERE e."ID" = ep."EntityID"
+  AND e."Name" = 'MJ: AI Agent Channel Policy Rules'
+  AND ep."RoleID" = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
+  AND ep."Type" = 'Allow';
+
+INSERT INTO "__mj"."EntityPermission" (
+    "EntityID", "RoleID", "Type", "CanRead", "CanCreate", "CanUpdate", "CanDelete",
+    "ReadRLSFilterID", "CreateRLSFilterID", "UpdateRLSFilterID", "DeleteRLSFilterID"
+)
+SELECT e."ID", 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid, 'Allow', TRUE, TRUE, TRUE, TRUE,
+       '182F0828-4D2B-4361-8625-AA8772895B60'::uuid,
+       '182F0828-4D2B-4361-8625-AA8772895B60'::uuid,
+       '182F0828-4D2B-4361-8625-AA8772895B60'::uuid,
+       '182F0828-4D2B-4361-8625-AA8772895B60'::uuid
+FROM "__mj"."Entity" AS e
+WHERE e."Name" = 'MJ: AI Agent Channel Policy Rules'
+  AND NOT EXISTS (
+      SELECT 1 FROM "__mj"."EntityPermission" AS ep
+      WHERE ep."EntityID" = e."ID" AND ep."RoleID" = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid AND ep."Type" = 'Allow'
+  );
+
+-- 2c. F-08: MJ: AI Agent Channel Rate Ledgers
+UPDATE "__mj"."EntityPermission" AS ep
+SET "CanRead" = FALSE, "CanCreate" = FALSE, "CanUpdate" = FALSE, "CanDelete" = FALSE
+FROM "__mj"."Entity" AS e
+WHERE e."ID" = ep."EntityID"
+  AND e."Name" = 'MJ: AI Agent Channel Rate Ledgers'
+  AND ep."RoleID" IN (
+      'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
+      'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
+      'DFAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
+  );
+
+INSERT INTO "__mj"."EntityPermission" ("EntityID", "RoleID", "Type", "CanRead", "CanCreate", "CanUpdate", "CanDelete")
+SELECT e."ID", r."ID", 'Allow', FALSE, FALSE, FALSE, FALSE
+FROM "__mj"."Entity" AS e
+INNER JOIN "__mj"."Role" AS r ON r."ID" IN (
+    'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
+    'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
+    'DFAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
+)
+WHERE e."Name" = 'MJ: AI Agent Channel Rate Ledgers'
+  AND NOT EXISTS (
+      SELECT 1 FROM "__mj"."EntityPermission" AS ep
+      WHERE ep."EntityID" = e."ID" AND ep."RoleID" = r."ID" AND ep."Type" = 'Allow'
+  );
+
+-- 2d. F-09: MJ: AI Agent Session Bridges
+UPDATE "__mj"."EntityPermission" AS ep
+SET "CanRead" = TRUE, "CanCreate" = TRUE, "CanUpdate" = TRUE, "CanDelete" = TRUE,
+    "ReadRLSFilterID" = 'EA73F6E6-1BB8-4133-A62E-FA55EFF4294D'::uuid,
+    "CreateRLSFilterID" = 'EA73F6E6-1BB8-4133-A62E-FA55EFF4294D'::uuid,
+    "UpdateRLSFilterID" = 'EA73F6E6-1BB8-4133-A62E-FA55EFF4294D'::uuid,
+    "DeleteRLSFilterID" = 'EA73F6E6-1BB8-4133-A62E-FA55EFF4294D'::uuid
+FROM "__mj"."Entity" AS e
+WHERE e."ID" = ep."EntityID"
+  AND e."Name" = 'MJ: AI Agent Session Bridges'
+  AND ep."RoleID" = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
+  AND ep."Type" = 'Allow';
+
+INSERT INTO "__mj"."EntityPermission" (
+    "EntityID", "RoleID", "Type", "CanRead", "CanCreate", "CanUpdate", "CanDelete",
+    "ReadRLSFilterID", "CreateRLSFilterID", "UpdateRLSFilterID", "DeleteRLSFilterID"
+)
+SELECT e."ID", 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid, 'Allow', TRUE, TRUE, TRUE, TRUE,
+       'EA73F6E6-1BB8-4133-A62E-FA55EFF4294D'::uuid,
+       'EA73F6E6-1BB8-4133-A62E-FA55EFF4294D'::uuid,
+       'EA73F6E6-1BB8-4133-A62E-FA55EFF4294D'::uuid,
+       'EA73F6E6-1BB8-4133-A62E-FA55EFF4294D'::uuid
+FROM "__mj"."Entity" AS e
+WHERE e."Name" = 'MJ: AI Agent Session Bridges'
+  AND NOT EXISTS (
+      SELECT 1 FROM "__mj"."EntityPermission" AS ep
+      WHERE ep."EntityID" = e."ID" AND ep."RoleID" = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid AND ep."Type" = 'Allow'
+  );
+
+-- 2e. F-07 / F-09 / F-10 / F-21 / F-41 / M5: Zero Developer & Integration on personal/COS/Projects/Compaction tables
+UPDATE "__mj"."EntityPermission" AS ep
+SET "CanRead" = FALSE, "CanCreate" = FALSE, "CanUpdate" = FALSE, "CanDelete" = FALSE
+FROM "__mj"."Entity" AS e
+WHERE e."ID" = ep."EntityID"
+  AND e."Name" IN (
+    'MJ: AI Agent Channel Policy Rules',
+    'MJ: AI Agent Session Bridges',
+    'MJ: User Notifications',
+    'MJ: User Notification Preferences',
+    'MJ: User Routines',
+    'MJ: User Routine Runs',
+    'MJ: User Routine Recipients',
+    'MJ: AI Agent Requests',
+    'MJ: AI Agent Sessions',
+    'MJ: AI Agent Session Channels',
+    'MJ: AI Agent Session Bridge Participants',
+    'MJ: AI Agent Notes',
+    'MJ: User Push Devices',
+    'MJ: O Auth Authorization States',
+    'MJ: Projects',
+    'MJ: Project Record Links',
+    'MJ: Conversation Compaction Runs'
+  )
+  AND ep."RoleID" IN (
+      'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
+      'DFAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
+  );
+
+INSERT INTO "__mj"."EntityPermission" ("EntityID", "RoleID", "Type", "CanRead", "CanCreate", "CanUpdate", "CanDelete")
+SELECT e."ID", r."ID", 'Allow', FALSE, FALSE, FALSE, FALSE
+FROM "__mj"."Entity" AS e
+INNER JOIN "__mj"."Role" AS r ON r."ID" IN (
+    'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
+    'DFAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
+)
+WHERE e."Name" IN (
+    'MJ: AI Agent Channel Policy Rules',
+    'MJ: AI Agent Session Bridges',
+    'MJ: User Notifications',
+    'MJ: User Notification Preferences',
+    'MJ: User Routines',
+    'MJ: User Routine Runs',
+    'MJ: User Routine Recipients',
+    'MJ: AI Agent Requests',
+    'MJ: AI Agent Sessions',
+    'MJ: AI Agent Session Channels',
+    'MJ: AI Agent Session Bridge Participants',
+    'MJ: AI Agent Notes',
+    'MJ: User Push Devices',
+    'MJ: O Auth Authorization States',
+    'MJ: Projects',
+    'MJ: Project Record Links',
+    'MJ: Conversation Compaction Runs'
+)
+  AND NOT EXISTS (
+      SELECT 1 FROM "__mj"."EntityPermission" AS ep
+      WHERE ep."EntityID" = e."ID" AND ep."RoleID" = r."ID" AND ep."Type" = 'Allow'
+  );
+
+-- Ensure System role has full CRUD on all newly hardened entities
+INSERT INTO "__mj"."EntityPermission" ("EntityID", "RoleID", "Type", "CanRead", "CanCreate", "CanUpdate", "CanDelete")
+SELECT e."ID", 'D372EE5D-E56D-472C-B2E7-3D26B81548C1'::uuid, 'Allow', TRUE, TRUE, TRUE, TRUE
+FROM "__mj"."Entity" AS e
+WHERE e."Name" IN (
+    'MJ: Calendar Availability Accounts',
+    'MJ: Calendar Availability Projections',
+    'MJ: AI Agent Channel Policy Rules',
+    'MJ: AI Agent Channel Rate Ledgers',
+    'MJ: AI Agent Session Bridges',
+    'MJ: Resource Permissions',
+    'MJ: Conversation Compaction Runs'
+)
+  AND EXISTS (SELECT 1 FROM "__mj"."Role" WHERE "ID" = 'D372EE5D-E56D-472C-B2E7-3D26B81548C1'::uuid)
+  AND NOT EXISTS (
+      SELECT 1 FROM "__mj"."EntityPermission" AS ep
+      WHERE ep."EntityID" = e."ID" AND ep."RoleID" = 'D372EE5D-E56D-472C-B2E7-3D26B81548C1'::uuid AND ep."Type" = 'Allow'
+  );
+
+-- 2f. F-15: Align MJ: Inbox Messages CreateRLSFilterID to UI: Own Non-Shared Inbox Rows
+UPDATE "__mj"."EntityPermission" AS ep
+SET "CreateRLSFilterID" = 'AD7F9CD1-A591-432E-B083-E9B66F0772FD'::uuid
+FROM "__mj"."Entity" AS e
+WHERE e."ID" = ep."EntityID"
+  AND e."Name" = 'MJ: Inbox Messages'
+  AND ep."RoleID" IN (
+      'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
+      'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
+      'DFAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
+  );
+
+-- 2g. F-21: Attach Read/Update/Delete RLS to MJ: Resource Permissions & Read RLS to MJ: Conversation Compaction Runs
+UPDATE "__mj"."EntityPermission" AS ep
+SET "ReadRLSFilterID" = '984D4A9B-4A61-44D9-A45B-B32B7E8BFD9A'::uuid,
+    "UpdateRLSFilterID" = '984D4A9B-4A61-44D9-A45B-B32B7E8BFD9A'::uuid,
+    "DeleteRLSFilterID" = '984D4A9B-4A61-44D9-A45B-B32B7E8BFD9A'::uuid
+FROM "__mj"."Entity" AS e
+WHERE e."ID" = ep."EntityID"
+  AND e."Name" = 'MJ: Resource Permissions'
+  AND ep."RoleID" IN (
+      'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
+      'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
+      'DFAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
+  );
+
+UPDATE "__mj"."EntityPermission" AS ep
+SET "CanRead" = TRUE, "CanCreate" = FALSE, "CanUpdate" = FALSE, "CanDelete" = FALSE,
+    "ReadRLSFilterID" = '4F736A20-451F-4A2C-B8CE-56EDC63DDBA3'::uuid
+FROM "__mj"."Entity" AS e
+WHERE e."ID" = ep."EntityID"
+  AND e."Name" = 'MJ: Conversation Compaction Runs'
+  AND ep."RoleID" = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
+  AND ep."Type" = 'Allow';
+
+INSERT INTO "__mj"."EntityPermission" ("EntityID", "RoleID", "Type", "CanRead", "CanCreate", "CanUpdate", "CanDelete", "ReadRLSFilterID")
+SELECT e."ID", 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid, 'Allow', TRUE, FALSE, FALSE, FALSE, '4F736A20-451F-4A2C-B8CE-56EDC63DDBA3'::uuid
+FROM "__mj"."Entity" AS e
+WHERE e."Name" = 'MJ: Conversation Compaction Runs'
+  AND NOT EXISTS (
+      SELECT 1 FROM "__mj"."EntityPermission" AS ep
+      WHERE ep."EntityID" = e."ID" AND ep."RoleID" = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid AND ep."Type" = 'Allow'
+  );
+
+-- 2h. F-33: Restrict UI CanRead on secret/credential/integration metadata tables
+UPDATE "__mj"."EntityPermission" AS ep
+SET "CanRead" = FALSE, "CanCreate" = FALSE, "CanUpdate" = FALSE, "CanDelete" = FALSE
+FROM "__mj"."Entity" AS e
+WHERE e."ID" = ep."EntityID"
+  AND e."Name" IN (
+    'MJ: O Auth Tokens',
+    'MJ: AI Agent Credentials',
+    'MJ: AI Credential Bindings',
+    'MJ: Company Integrations'
+  )
+  AND ep."RoleID" = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
+  AND ep."Type" = 'Allow';
+
+INSERT INTO "__mj"."EntityPermission" ("EntityID", "RoleID", "Type", "CanRead", "CanCreate", "CanUpdate", "CanDelete")
+SELECT e."ID", 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid, 'Allow', FALSE, FALSE, FALSE, FALSE
+FROM "__mj"."Entity" AS e
+WHERE e."Name" IN (
+    'MJ: O Auth Tokens',
+    'MJ: AI Agent Credentials',
+    'MJ: AI Credential Bindings',
+    'MJ: Company Integrations'
+)
+  AND NOT EXISTS (
+      SELECT 1 FROM "__mj"."EntityPermission" AS ep
+      WHERE ep."EntityID" = e."ID" AND ep."RoleID" = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid AND ep."Type" = 'Allow'
+  );
+
+-- 2i. F-40: Attach Conversation RLS filters to MJ: Conversation Skills
+UPDATE "__mj"."EntityPermission" AS ep
+SET "ReadRLSFilterID" = '1C886D5B-8C31-4B31-B428-5DCC1DE9463A'::uuid,
+    "CreateRLSFilterID" = '32D51146-3C51-4AF2-86E2-1CD700B034D6'::uuid,
+    "UpdateRLSFilterID" = '32D51146-3C51-4AF2-86E2-1CD700B034D6'::uuid
+FROM "__mj"."Entity" AS e
+WHERE e."ID" = ep."EntityID"
+  AND e."Name" = 'MJ: Conversation Skills'
+  AND ep."RoleID" = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
+  AND ep."Type" = 'Allow';
+
+UPDATE "__mj"."EntityPermission" AS ep
+SET "ReadRLSFilterID" = '69C8C429-4714-4028-8819-124F903D2393'::uuid
+FROM "__mj"."Entity" AS e
+WHERE e."ID" = ep."EntityID"
+  AND e."Name" = 'MJ: Conversation Skills'
+  AND ep."RoleID" = '9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02'::uuid
+  AND ep."Type" = 'Allow';
+
+-- 2j. F-42: Align Developer & Integration CRUD + RLS filters with UI across Artifact/Collection/File family
+UPDATE "__mj"."EntityPermission" AS ep
+SET "CanRead" = ui."CanRead",
+    "CanCreate" = ui."CanCreate",
+    "CanUpdate" = ui."CanUpdate",
+    "CanDelete" = ui."CanDelete",
+    "ReadRLSFilterID" = ui."ReadRLSFilterID",
+    "CreateRLSFilterID" = ui."CreateRLSFilterID",
+    "UpdateRLSFilterID" = ui."UpdateRLSFilterID",
+    "DeleteRLSFilterID" = ui."DeleteRLSFilterID"
+FROM "__mj"."Entity" AS e,
+     "__mj"."EntityPermission" AS ui
+WHERE e."ID" = ep."EntityID"
+  AND ui."EntityID" = ep."EntityID"
+  AND ui."RoleID" = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
+  AND ui."Type" = 'Allow'
+  AND e."Name" IN (
+    'MJ: Artifacts',
+    'MJ: Collections',
+    'MJ: Artifact Versions',
+    'MJ: Artifact Version Attributes',
+    'MJ: Artifact Permissions',
+    'MJ: Collection Permissions',
+    'MJ: Collection Artifacts',
+    'MJ: Files',
+    'MJ: File Entity Record Links',
+    'MJ: Record Artifacts',
+    'MJ: Artifact Renditions'
+  )
+  AND ep."RoleID" IN (
+      'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid,
+      'DFAFCCEC-6A37-EF11-86D4-000D3A4E707E'::uuid
+  )
+  AND ep."Type" = 'Allow';
+
+-- 2k. F-43: Attach Feedback Reviewer: Rated Conversation Detail Ratings filter
+UPDATE "__mj"."EntityPermission" AS ep
+SET "ReadRLSFilterID" = 'DE40784D-30A5-439D-B96E-7C595AC5821F'::uuid
+FROM "__mj"."Entity" AS e,
+     "__mj"."Role" AS r
+WHERE e."ID" = ep."EntityID"
+  AND r."ID" = ep."RoleID"
+  AND e."Name" = 'MJ: Conversation Detail Ratings'
+  AND r."Name" = 'Feedback Reviewer';
+
+-- ============================================================================
+-- 3. Entity & EntityField Security Flags + RecordChange Purge (F-02, F-07..F-09, F-45, F-46, M1)
+-- ============================================================================
+
+UPDATE "__mj"."Entity"
+SET "AllowCaching" = FALSE,
+    "AllowUserSearchAPI" = FALSE
+WHERE "Name" IN (
+    'MJ: AI Agent Channel Policy Rules',
+    'MJ: AI Agent Channel Rate Ledgers',
+    'MJ: AI Agent Session Bridges',
+    'MJ: Calendar Availability Accounts',
+    'MJ: Calendar Availability Projections'
+);
+
+UPDATE "__mj"."Entity"
+SET "TrackRecordChanges" = FALSE
+WHERE "Name" IN (
+    'MJ: Credentials',
+    'MJ: User Connected Accounts'
+);
+
+UPDATE "__mj"."Entity"
+SET "TrackRecordChanges" = FALSE,
+    "AllowCaching" = FALSE
+WHERE "Name" = 'MJ: Inbox Categories';
+
+UPDATE "__mj"."EntityField" AS ef
+SET "AllowCreateAPI" = FALSE,
+    "AllowUpdateAPI" = FALSE
+FROM "__mj"."Entity" AS e
+WHERE e."ID" = ef."EntityID"
+  AND e."Name" = 'MJ: Conversations'
+  AND ef."Name" = 'RecordingFileID';
+
+-- F-45: Purge historical RecordChange snapshots containing encrypted credential blobs / disconnected account emails
+DELETE FROM "__mj"."RecordChange"
+WHERE "EntityID" IN (
+    SELECT "ID"
+    FROM "__mj"."Entity"
+    WHERE "Name" IN ('MJ: Credentials', 'MJ: User Connected Accounts')
+);
+
+-- ============================================================================
+-- 4. Filtered Unique Index on Agent Inbox Mailboxes (M2)
+-- ============================================================================
+
+CREATE UNIQUE INDEX "UQ_InboxAccount_ChannelType_Address_Agent"
+    ON "__mj"."InboxAccount" ("ChannelTypeID", LOWER("AddressOrHandle"))
+    WHERE "AgentID" IS NOT NULL;
+
+-- ============================================================================
+-- 5. Immutable Ownership & CapabilityEnvelope Triggers (F-36, F-43)
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION "__mj"."trgUserConnectedAccount_ImmutableOwnership_func"()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, __mj, pg_temp
+AS $fn$
+BEGIN
+    IF NEW."ID" IS NOT DISTINCT FROM OLD."ID"
+       AND NEW."UserID" IS NOT DISTINCT FROM OLD."UserID"
+       AND NEW."TypeID" IS NOT DISTINCT FROM OLD."TypeID" THEN
+        RETURN NEW;
+    END IF;
+    IF __mj."fn_mj_rls_is_bypass_or_system"() THEN
+        RETURN NEW;
+    END IF;
+    IF NEW."ID" IS DISTINCT FROM OLD."ID" THEN
+        RAISE EXCEPTION 'Primary key column ID on UserConnectedAccount cannot be modified.'
+            USING ERRCODE = '42501';
+    END IF;
+    RAISE EXCEPTION 'Immutable ownership or account type columns (UserID, TypeID) on UserConnectedAccount cannot be modified.'
+        USING ERRCODE = '42501';
+END;
+$fn$;
+
+DROP TRIGGER IF EXISTS "trgUserConnectedAccount_ImmutableOwnership" ON "__mj"."UserConnectedAccount";
+CREATE TRIGGER "trgUserConnectedAccount_ImmutableOwnership"
+BEFORE UPDATE ON "__mj"."UserConnectedAccount"
+FOR EACH ROW
+EXECUTE FUNCTION "__mj"."trgUserConnectedAccount_ImmutableOwnership_func"();
+
+CREATE OR REPLACE FUNCTION "__mj"."trgUserConnectedAccountToken_ImmutableOwnership_func"()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, __mj, pg_temp
+AS $fn$
+BEGIN
+    IF NEW."ID" IS NOT DISTINCT FROM OLD."ID"
+       AND NEW."UserConnectedAccountID" IS NOT DISTINCT FROM OLD."UserConnectedAccountID" THEN
+        RETURN NEW;
+    END IF;
+    IF __mj."fn_mj_rls_is_bypass_or_system"() THEN
+        RETURN NEW;
+    END IF;
+    IF NEW."ID" IS DISTINCT FROM OLD."ID" THEN
+        RAISE EXCEPTION 'Primary key column ID on UserConnectedAccountToken cannot be modified.'
+            USING ERRCODE = '42501';
+    END IF;
+    RAISE EXCEPTION 'Immutable parent column UserConnectedAccountID on UserConnectedAccountToken cannot be modified.'
+        USING ERRCODE = '42501';
+END;
+$fn$;
+
+DROP TRIGGER IF EXISTS "trgUserConnectedAccountToken_ImmutableOwnership" ON "__mj"."UserConnectedAccountToken";
+CREATE TRIGGER "trgUserConnectedAccountToken_ImmutableOwnership"
+BEFORE UPDATE ON "__mj"."UserConnectedAccountToken"
+FOR EACH ROW
+EXECUTE FUNCTION "__mj"."trgUserConnectedAccountToken_ImmutableOwnership_func"();
+
+CREATE OR REPLACE FUNCTION "__mj"."trgUserConnectedAccountBinding_ImmutableOwnership_func"()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, __mj, pg_temp
+AS $fn$
+BEGIN
+    IF NEW."ID" IS NOT DISTINCT FROM OLD."ID"
+       AND NEW."UserID" IS NOT DISTINCT FROM OLD."UserID"
+       AND NEW."UserConnectedAccountID" IS NOT DISTINCT FROM OLD."UserConnectedAccountID"
+       AND NEW."TargetEntityID" IS NOT DISTINCT FROM OLD."TargetEntityID"
+       AND NEW."TargetRecordID" IS NOT DISTINCT FROM OLD."TargetRecordID" THEN
+        RETURN NEW;
+    END IF;
+    IF __mj."fn_mj_rls_is_bypass_or_system"() THEN
+        RETURN NEW;
+    END IF;
+    IF NEW."ID" IS DISTINCT FROM OLD."ID" THEN
+        RAISE EXCEPTION 'Primary key column ID on UserConnectedAccountBinding cannot be modified.'
+            USING ERRCODE = '42501';
+    END IF;
+    RAISE EXCEPTION 'Immutable ownership or binding target columns on UserConnectedAccountBinding cannot be modified.'
+        USING ERRCODE = '42501';
+END;
+$fn$;
+
+DROP TRIGGER IF EXISTS "trgUserConnectedAccountBinding_ImmutableOwnership" ON "__mj"."UserConnectedAccountBinding";
+CREATE TRIGGER "trgUserConnectedAccountBinding_ImmutableOwnership"
+BEFORE UPDATE ON "__mj"."UserConnectedAccountBinding"
+FOR EACH ROW
+EXECUTE FUNCTION "__mj"."trgUserConnectedAccountBinding_ImmutableOwnership_func"();
+
+CREATE OR REPLACE FUNCTION "__mj"."trgConversation_ImmutableOwnership_func"()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, __mj, pg_temp
+AS $fn$
+DECLARE
+    v_caller_uid TEXT;
+BEGIN
+    IF __mj."fn_mj_rls_is_bypass_or_system"() THEN
+        RETURN NEW;
+    END IF;
+    IF NOT __mj."fn_mj_rls_is_table_enforced"('Conversation') THEN
+        RETURN NEW;
+    END IF;
+
+    IF NEW."ID" IS DISTINCT FROM OLD."ID" THEN
+        RAISE EXCEPTION 'Primary key column ID on Conversation cannot be modified.'
+            USING ERRCODE = '42501';
+    END IF;
+
+    IF NEW."UserID" IS DISTINCT FROM OLD."UserID"
+       OR NEW."TypeID" IS DISTINCT FROM OLD."TypeID"
+       OR NEW."AnchorType" IS DISTINCT FROM OLD."AnchorType"
+       OR NEW."LinkedEntityID" IS DISTINCT FROM OLD."LinkedEntityID"
+       OR NEW."LinkedRecordID" IS DISTINCT FROM OLD."LinkedRecordID"
+    THEN
+        RAISE EXCEPTION 'Immutable ownership or anchor columns on Conversation cannot be modified.'
+            USING ERRCODE = '42501';
+    END IF;
+
+    -- F-43: CapabilityEnvelopeJSON is server-managed; block non-System/non-bypass mutations
+    IF NEW."CapabilityEnvelopeJSON" IS DISTINCT FROM OLD."CapabilityEnvelopeJSON" THEN
+        RAISE EXCEPTION 'Server-managed column CapabilityEnvelopeJSON on Conversation cannot be modified by non-System callers.'
+            USING ERRCODE = '42501';
+    END IF;
+
+    v_caller_uid := LOWER(COALESCE(current_setting('mj.user_id', true), ''));
+
+    IF NEW."__mj_DeletedAt" IS DISTINCT FROM OLD."__mj_DeletedAt"
+       AND LOWER(COALESCE(OLD."UserID"::text, '')) <> v_caller_uid THEN
+        RAISE EXCEPTION 'Only the conversation owner may soft-delete or restore a Conversation.'
+            USING ERRCODE = '42501';
+    END IF;
+
+    IF OLD."__mj_DeletedAt" IS NOT NULL AND NEW."__mj_DeletedAt" IS NOT NULL THEN
+        RAISE EXCEPTION 'Soft-deleted Conversation rows cannot be modified unless being restored by the owner.'
+            USING ERRCODE = '42501';
+    END IF;
+
+    IF OLD."AnchorType" = 'Field' THEN
+        IF LOWER(COALESCE(OLD."UserID"::text, '')) <> v_caller_uid THEN
+            IF NEW."Name" IS DISTINCT FROM OLD."Name"
+               OR NEW."Description" IS DISTINCT FROM OLD."Description"
+               OR NEW."ExternalID" IS DISTINCT FROM OLD."ExternalID"
+               OR NEW."IsArchived" IS DISTINCT FROM OLD."IsArchived"
+               OR NEW."IsPinned" IS DISTINCT FROM OLD."IsPinned"
+               OR NEW."ProjectID" IS DISTINCT FROM OLD."ProjectID"
+               OR NEW."ParentID" IS DISTINCT FROM OLD."ParentID"
+               OR NEW."EnvironmentID" IS DISTINCT FROM OLD."EnvironmentID"
+               OR NEW."DataContextID" IS DISTINCT FROM OLD."DataContextID"
+               OR NEW."ApplicationScope" IS DISTINCT FROM OLD."ApplicationScope"
+               OR NEW."ApplicationID" IS DISTINCT FROM OLD."ApplicationID"
+               OR NEW."DefaultAgentID" IS DISTINCT FROM OLD."DefaultAgentID"
+               OR NEW."AdditionalData" IS DISTINCT FROM OLD."AdditionalData"
+               OR NEW."RecordingFileID" IS DISTINCT FROM OLD."RecordingFileID"
+               OR NEW."EgressID" IS DISTINCT FROM OLD."EgressID"
+               OR NEW."VisitorKey" IS DISTINCT FROM OLD."VisitorKey"
+               OR NEW."LastConversationID" IS DISTINCT FROM OLD."LastConversationID"
+               OR NEW."AnchorKey" IS DISTINCT FROM OLD."AnchorKey"
+               OR NEW."AnchorMetadata" IS DISTINCT FROM OLD."AnchorMetadata"
+               OR NEW."TestRunID" IS DISTINCT FROM OLD."TestRunID"
+            THEN
+                RAISE EXCEPTION 'Non-owner updates on field-anchored conversations may only modify resolution or status fields.'
+                    USING ERRCODE = '42501';
+            END IF;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$fn$;
+
+DROP TRIGGER IF EXISTS "trgConversation_ImmutableOwnership" ON "__mj"."Conversation";
+CREATE TRIGGER "trgConversation_ImmutableOwnership"
+BEFORE UPDATE ON "__mj"."Conversation"
+FOR EACH ROW
+EXECUTE FUNCTION "__mj"."trgConversation_ImmutableOwnership_func"();
+
+-- ============================================================================
+-- 6. Inbox Stored Procedure Hardening (F-19)
+-- ============================================================================
+
+-- 6a. Revoke EXECUTE on all 10 server-internal Inbox sync/reauth functions from PUBLIC/cdp_UI/cdp_Developer/cdp_Integration
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT p.oid::regprocedure AS sig FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '__mj' AND p.proname = 'spInboxAcquireAccountSyncLease' AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration'); END IF;
+    END LOOP;
+END $$;
+
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT p.oid::regprocedure AS sig FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '__mj' AND p.proname = 'spInboxRenewAccountSyncLease' AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration'); END IF;
+    END LOOP;
+END $$;
+
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT p.oid::regprocedure AS sig FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '__mj' AND p.proname = 'spInboxReleaseAccountSyncLease' AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration'); END IF;
+    END LOOP;
+END $$;
+
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT p.oid::regprocedure AS sig FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '__mj' AND p.proname = 'spInboxAssertAccountSyncLeaseHeld' AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration'); END IF;
+    END LOOP;
+END $$;
+
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT p.oid::regprocedure AS sig FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '__mj' AND p.proname = 'spInboxCommitAccountSyncBookkeeping' AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration'); END IF;
+    END LOOP;
+END $$;
+
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT p.oid::regprocedure AS sig FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '__mj' AND p.proname = 'spInboxClaimReauthNotificationDelivery' AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration'); END IF;
+    END LOOP;
+END $$;
+
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT p.oid::regprocedure AS sig FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '__mj' AND p.proname = 'spInboxAssertReauthClaimHeld' AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration'); END IF;
+    END LOOP;
+END $$;
+
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT p.oid::regprocedure AS sig FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '__mj' AND p.proname = 'spInboxMarkReauthNotificationDelivered' AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration'); END IF;
+    END LOOP;
+END $$;
+
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT p.oid::regprocedure AS sig FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '__mj' AND p.proname = 'spInboxResetAccountAfterReconnect' AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration'); END IF;
+    END LOOP;
+END $$;
+
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT p.oid::regprocedure AS sig FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '__mj' AND p.proname = 'spInboxUpdateAccountSyncConfig' AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration'); END IF;
+    END LOOP;
+END $$;
+
+-- 6b. Enforce current_setting('mj.user_id', true) ownership check in cdp_UI-callable outbox functions
+CREATE OR REPLACE FUNCTION "__mj"."spInboxClaimMessageForSend"(
+    IN p_ID            UUID,
+    IN p_OwnerUserID   UUID,
+    IN p_ExpectedState VARCHAR(20)
+)
+RETURNS TABLE("AffectedRows" INTEGER) AS
+$mjfn$
+DECLARE
+    _v_row_count INTEGER;
+    _v_session_uid TEXT;
+BEGIN
+    IF NOT __mj."fn_mj_rls_is_bypass_or_system"() THEN
+        _v_session_uid := LOWER(COALESCE(current_setting('mj.user_id', true), ''));
+        IF _v_session_uid = '' OR _v_session_uid <> LOWER(p_OwnerUserID::text) THEN
+            RAISE EXCEPTION 'Caller session identity does not match OwnerUserID for spInboxClaimMessageForSend.'
+                USING ERRCODE = '42501';
+        END IF;
+    END IF;
+
+    UPDATE "__mj"."InboxMessage" AS "m"
+       SET "OutboxState"     = 'Sending',
+           "IsDraft"         = FALSE,
+           "OutboxClaimedAt" = NOW(),
+           "OutboxError"     = NULL
+     WHERE "m"."ID" = p_ID
+       AND "m"."OwnerUserID" = p_OwnerUserID
+       AND "m"."OutboxState" = p_ExpectedState
+       AND "m"."OutboxState" IN ('Queued Undo', 'Pending Approval');
+    GET DIAGNOSTICS _v_row_count = ROW_COUNT;
+    RETURN QUERY SELECT _v_row_count;
+END;
+$mjfn$ LANGUAGE plpgsql SET search_path = pg_catalog, __mj, pg_temp;
+
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT p.oid::regprocedure AS sig FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '__mj' AND p.proname = 'spInboxClaimMessageForSend' AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); END IF;
+    END LOOP;
+END $$;
+
+CREATE OR REPLACE FUNCTION "__mj"."spInboxCancelMessageByState"(
+    IN p_ID            UUID,
+    IN p_OwnerUserID   UUID,
+    IN p_ExpectedState VARCHAR(20),
+    IN p_Reason        TEXT DEFAULT NULL
+)
+RETURNS TABLE("AffectedRows" INTEGER) AS
+$mjfn$
+DECLARE
+    _v_row_count INTEGER;
+    _v_session_uid TEXT;
+BEGIN
+    IF NOT __mj."fn_mj_rls_is_bypass_or_system"() THEN
+        _v_session_uid := LOWER(COALESCE(current_setting('mj.user_id', true), ''));
+        IF _v_session_uid = '' OR _v_session_uid <> LOWER(p_OwnerUserID::text) THEN
+            RAISE EXCEPTION 'Caller session identity does not match OwnerUserID for spInboxCancelMessageByState.'
+                USING ERRCODE = '42501';
+        END IF;
+    END IF;
+
+    UPDATE "__mj"."InboxMessage" AS "m"
+       SET "OutboxState" = 'Cancelled',
+           "IsDraft"     = TRUE,
+           "OutboxError" = CASE WHEN p_Reason IS NOT NULL THEN p_Reason ELSE "m"."OutboxError" END
+     WHERE "m"."ID" = p_ID
+       AND "m"."OwnerUserID" = p_OwnerUserID
+       AND "m"."OutboxState" = p_ExpectedState
+       AND "m"."OutboxState" IN ('Queued Undo', 'Pending Approval');
+    GET DIAGNOSTICS _v_row_count = ROW_COUNT;
+    RETURN QUERY SELECT _v_row_count;
+END;
+$mjfn$ LANGUAGE plpgsql SET search_path = pg_catalog, __mj, pg_temp;
+
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT p.oid::regprocedure AS sig FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '__mj' AND p.proname = 'spInboxCancelMessageByState' AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration'); END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"', r.sig); END IF;
+    END LOOP;
+END $$;
+
+-- ============================================================================
+-- 7. Least-Privilege DB Role Grant Cleanup (L4, F-41, M1, F-07..F-09)
+-- ============================================================================
+
+DO $$
+DECLARE
+    v_rel TEXT;
+    v_role TEXT;
+    r RECORD;
+BEGIN
+    -- L4: Revoke stale SELECT on secret-store views from cdp_UI & PUBLIC
+    FOREACH v_rel IN ARRAY ARRAY[
+        'vwCredentials',
+        'vwOAuthTokens',
+        'vwAIAgentCredentials',
+        'vwAICredentialBindings',
+        'vwCompanyIntegrations'
+    ]
+    LOOP
+        IF to_regclass(format('__mj.%I', v_rel)) IS NOT NULL THEN
+            EXECUTE format('REVOKE SELECT ON "__mj".%I FROM PUBLIC', v_rel);
+            IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+                EXECUTE format('REVOKE SELECT ON "__mj".%I FROM "cdp_UI"', v_rel);
+            END IF;
+        END IF;
+    END LOOP;
+
+    -- Revoke excess Developer/Integration privileges on locked views & tables
+    FOREACH v_rel IN ARRAY ARRAY[
+        'vwProjects', 'Project',
+        'vwProjectRecordLinks', 'ProjectRecordLink',
+        'vwAIAgentUserPolicyProjects', 'AIAgentUserPolicyProject',
+        'vwAIAgentChannelPolicyRules', 'AIAgentChannelPolicyRule',
+        'vwAIAgentSessionBridges', 'AIAgentSessionBridge'
+    ]
+    LOOP
+        IF to_regclass(format('__mj.%I', v_rel)) IS NOT NULL THEN
+            EXECUTE format('REVOKE ALL ON "__mj".%I FROM PUBLIC', v_rel);
+            FOREACH v_role IN ARRAY ARRAY['cdp_Developer', 'cdp_Integration']
+            LOOP
+                IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_role) THEN
+                    EXECUTE format('REVOKE ALL ON "__mj".%I FROM %I', v_rel, v_role);
+                END IF;
+            END LOOP;
+        END IF;
+    END LOOP;
+
+    -- Revoke UI/Developer/Integration privileges on Calendar Availability & Rate Ledgers
+    FOREACH v_rel IN ARRAY ARRAY[
+        'vwCalendarAvailabilityAccounts', 'CalendarAvailabilityAccount',
+        'vwCalendarAvailabilityProjections', 'CalendarAvailabilityProjection',
+        'vwAIAgentChannelRateLedgers', 'AIAgentChannelRateLedger'
+    ]
+    LOOP
+        IF to_regclass(format('__mj.%I', v_rel)) IS NOT NULL THEN
+            EXECUTE format('REVOKE ALL ON "__mj".%I FROM PUBLIC', v_rel);
+            FOREACH v_role IN ARRAY ARRAY['cdp_UI', 'cdp_Developer', 'cdp_Integration']
+            LOOP
+                IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_role) THEN
+                    EXECUTE format('REVOKE ALL ON "__mj".%I FROM %I', v_rel, v_role);
+                END IF;
+            END LOOP;
+        END IF;
+    END LOOP;
+
+    -- Revoke CRUD routine EXECUTE grants matching locked entities
+    FOR r IN
+        SELECT p.oid::regprocedure AS sig, p.proname
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = '__mj'
+          AND p.proname IN (
+              'spCreateCalendarAvailabilityAccount', 'spUpdateCalendarAvailabilityAccount', 'spDeleteCalendarAvailabilityAccount',
+              'spCreateCalendarAvailabilityProjection', 'spUpdateCalendarAvailabilityProjection', 'spDeleteCalendarAvailabilityProjection',
+              'spCreateAIAgentChannelRateLedger', 'spUpdateAIAgentChannelRateLedger', 'spDeleteAIAgentChannelRateLedger',
+              'spCreateAIAgentChannelPolicyRule', 'spUpdateAIAgentChannelPolicyRule', 'spDeleteAIAgentChannelPolicyRule',
+              'spCreateAIAgentSessionBridge', 'spUpdateAIAgentSessionBridge', 'spDeleteAIAgentSessionBridge',
+              'spCreateProjectRecordLink', 'spUpdateProjectRecordLink', 'spDeleteProjectRecordLink'
+          )
+          AND p.prokind IN ('f', 'p')
+    LOOP
+        EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        FOREACH v_role IN ARRAY ARRAY['cdp_Developer', 'cdp_Integration']
+        LOOP
+            IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_role) THEN
+                EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, v_role);
+            END IF;
+        END LOOP;
+        IF r.proname LIKE '%CalendarAvailability%' OR r.proname LIKE '%AIAgentChannelRateLedger%' THEN
+            IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+                EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM "cdp_UI"', r.sig);
+            END IF;
+        END IF;
+    END LOOP;
+END $$;
+
+-- ============================================================================
+-- 8. PostgreSQL SECURITY DEFINER Trigger Function Hardening (F-47)
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION "__mj"."trgConversationDetail_AssignSequence_func"()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, __mj, pg_temp
+AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock(1296126789, hashtext(NEW."ConversationID"::text));
+
+    SELECT COALESCE(MAX("Sequence"), 0) + 1
+      INTO NEW."Sequence"
+      FROM "__mj"."ConversationDetail"
+     WHERE "ConversationID" = NEW."ConversationID";
+
+    RETURN NEW;
+END;
+$$;
+
+DO $$
+DECLARE
+    v_fn TEXT;
+    v_role TEXT;
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'mj_rls_bypass')
+       AND pg_has_role(current_user, 'mj_rls_bypass', 'MEMBER') THEN
+        ALTER FUNCTION "__mj"."trgConversationDetail_AssignSequence_func"() OWNER TO "mj_rls_bypass";
+    END IF;
+
+    FOREACH v_fn IN ARRAY ARRAY[
+        'trgConversationDetail_AssignSequence_func',
+        'trgUser_SyncUserEffectivePrincipal_func',
+        'trgUserRole_SyncUserEffectivePrincipal_func',
+        'trgEmployee_SyncUserEffectivePrincipal_func',
+        'trgPrincipalGroupMember_SyncUserEffectivePrincipal_func',
+        'trgRecordHierarchyClosure_SyncUserEffectivePrincipal_func'
+    ]
+    LOOP
+        IF EXISTS (
+            SELECT 1 FROM pg_catalog.pg_proc p
+            JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = '__mj' AND p.proname = v_fn
+        ) THEN
+            EXECUTE format('REVOKE ALL ON FUNCTION "__mj".%I() FROM PUBLIC', v_fn);
+            FOREACH v_role IN ARRAY ARRAY['cdp_UI', 'cdp_Developer', 'cdp_Integration']
+            LOOP
+                IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_role) THEN
+                    EXECUTE format('REVOKE ALL ON FUNCTION "__mj".%I() FROM %I', v_fn, v_role);
+                END IF;
+            END LOOP;
+        END IF;
+    END LOOP;
+END $$;
