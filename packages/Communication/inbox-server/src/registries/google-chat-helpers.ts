@@ -644,6 +644,10 @@ export function IsGoogleChatManualUnreadOverrideActive(params: {
     const cmp = CompareRfc3339Timestamps(ThreadWatermarkIso, Override.ThreadWatermarkIso);
     return cmp === null || cmp <= 0;
   }
+  // If either observed native watermark was missing when MarkUnread ran, keep override active
+  // until the missing baseline is seeded so a pre-existing watermark cannot masquerade as an advance.
+  if (SpaceWatermarkIso && !Override.SpaceWatermarkIso) return true;
+  if (ThreadWatermarkIso && !Override.ThreadWatermarkIso) return true;
   const baseline = MaxIsoTimestamp(Override.SpaceWatermarkIso, Override.ThreadWatermarkIso);
   const current = MaxIsoTimestamp(SpaceWatermarkIso, ThreadWatermarkIso);
   if (!baseline || !current) return true;

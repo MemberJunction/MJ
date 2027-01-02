@@ -19770,7 +19770,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             thread.ProviderThreadID,
           );
         }
-        await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
+        const propResult = await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
           IsRead: patch.IsRead,
           Status: patch.Status,
           IsArchived: patch.IsArchived,
@@ -19778,6 +19778,12 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           SnoozedUntil: normalizedSnoozedUntil,
           PreviousStatus: previousStatus,
         });
+        if (propResult.LocalOverrideFailed) {
+          return {
+            Success: false,
+            ErrorMessage: propResult.ErrorMessage ?? 'Failed to persist local read-state override.',
+          };
+        }
       }
       return writeOutcome;
     } finally {
@@ -20592,6 +20598,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     Propagated: boolean;
     SkippedWritebackDisabled?: boolean;
     SkippedInactive?: boolean;
+    LocalOverrideFailed?: boolean;
     ErrorMessage?: string;
   }> {
     const actions: Array<{
@@ -20675,11 +20682,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           const hasMarkRead = actions.some((a) => a.Action === 'MarkRead');
           if (hasMarkUnread || hasMarkRead) {
             const localCtx = this.buildChannelContext(provider, user, channelType, account);
-            await SyncLocalGoogleChatManualUnreadOverride(
+            const savedLocal = await SyncLocalGoogleChatManualUnreadOverride(
               localCtx,
               thread.ProviderThreadID,
               hasMarkUnread ? 'record' : 'clear',
             );
+            if (!savedLocal) {
+              return {
+                Propagated: false,
+                SkippedWritebackDisabled: true,
+                LocalOverrideFailed: true,
+                ErrorMessage: 'Failed to persist local Google Chat manual unread override.',
+              };
+            }
           }
         }
         return { Propagated: false, SkippedWritebackDisabled: true };
@@ -20724,6 +20739,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         sourceKind === 'Teams' ? computeTeamsUnreadCursorTimestamp(syncedMessages) : null;
       const channelCtx = this.buildChannelContext(provider, user, channelType, account);
       let anyPropagated = false;
+      let localOverrideFailed = false;
       const propagationErrors: string[] = [];
 
       for (const act of actions) {
@@ -20832,9 +20848,21 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         if (isTrashLifecycleAction && actionRes && !actionRes.Success) {
           propagationErrors.push(actionRes.ErrorMessage || `Provider failed to apply ${act.Action}.`);
         }
+        if (
+          channelType.DriverClass === 'GoogleChat' &&
+          act.Action === 'MarkUnread' &&
+          actionRes &&
+          !actionRes.Success
+        ) {
+          localOverrideFailed = true;
+          propagationErrors.push(
+            actionRes.ErrorMessage || 'Failed to persist local Google Chat manual unread override.',
+          );
+        }
       }
       return {
         Propagated: anyPropagated,
+        ...(localOverrideFailed ? { LocalOverrideFailed: true } : {}),
         ...(propagationErrors.length > 0 ? { ErrorMessage: propagationErrors.join('; ') } : {}),
       };
     } catch (err) {

@@ -234,7 +234,8 @@ export async function SyncLocalGoogleChatManualUnreadOverride(
       },
       ctx.Principal.ContextUser,
     );
-    const threadId = thrRes.Success ? thrRes.Results[0]?.ID : null;
+    if (!thrRes.Success) return false;
+    const threadId = thrRes.Results[0]?.ID ?? null;
     if (!threadId) return true;
 
     const msgRes = await rv.RunView<MJInboxMessageEntity>(
@@ -1628,14 +1629,16 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
       lookbackFloorIso,
     );
 
-    const localReconcileCandidates =
+    const localCandidateLoad =
       !isInitialSpaceSync && !readStateGuard.ScopeUnavailable
         ? await this.loadLocalThreadsForReadStateReconciliation(
             ctx,
             space.SpaceID,
             pendingReadStateThreads,
           )
-        : [];
+        : { Threads: [], UnloadedDeferredThreadIDs: [] };
+    const localReconcileCandidates = localCandidateLoad.Threads;
+    const unloadedDeferredThreadIds = localCandidateLoad.UnloadedDeferredThreadIDs;
     const deferredThreadIdSet = new Set(pendingReadStateThreads);
     const localUnreadThreadIds = localReconcileCandidates
       .map((t) => ParseGoogleChatThreadProviderId(t.ProviderThreadID)?.ThreadID ?? null)
@@ -1666,7 +1669,13 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
                 readStates.ThreadLastReadByThreadId,
               )
             : [];
-        nextPendingReadState = [...new Set([...readStates.DeferredThreadIDs, ...retryThreadIds])];
+        nextPendingReadState = [
+          ...new Set([
+            ...readStates.DeferredThreadIDs,
+            ...unloadedDeferredThreadIds,
+            ...retryThreadIds,
+          ]),
+        ];
       }
       return {
         Items: [],
@@ -1773,7 +1782,13 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
       Items: items,
       NextWatermarkIso: pageRes.Aborted ? null : highestCreateTime,
       PendingBackfill: nextPendingBackfill,
-      NextPendingReadStateThreads: [...new Set([...readStates.DeferredThreadIDs, ...retryThreadIds])],
+      NextPendingReadStateThreads: [
+        ...new Set([
+          ...readStates.DeferredThreadIDs,
+          ...unloadedDeferredThreadIds,
+          ...retryThreadIds,
+        ]),
+      ],
     };
   }
 
@@ -1781,8 +1796,9 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
     ctx: InboxChannelProviderContext,
     spaceId: string,
     deferredThreadIds: ReadonlyArray<string>,
-  ): Promise<MJInboxThreadEntity[]> {
+  ): Promise<{ Threads: MJInboxThreadEntity[]; UnloadedDeferredThreadIDs: string[] }> {
     const byId = new Map<string, MJInboxThreadEntity>();
+    const unloadedDeferredThreadIds: string[] = [];
     const spacePrefix = BuildGoogleChatThreadProviderId(spaceId, null);
     const rv = RunView.FromMetadataProvider(ctx.Provider);
 
@@ -1830,7 +1846,9 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
           },
           ctx.Principal.ContextUser,
         );
-        if (defRes.Success && Array.isArray(defRes.Results)) {
+        if (!defRes.Success || !Array.isArray(defRes.Results)) {
+          unloadedDeferredThreadIds.push(...deferredThreadIds);
+        } else {
           for (const t of defRes.Results) {
             if (!t || HasPendingLocalReadStatePush(t.ID)) continue;
             if (!deferredSet.has(t.ProviderThreadID)) continue;
@@ -1838,11 +1856,12 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
           }
         }
       } catch {
-        // Non-fatal
+        // Transient DB failure loading deferred candidates: retain all deferred IDs for retry!
+        unloadedDeferredThreadIds.push(...deferredThreadIds);
       }
     }
 
-    return [...byId.values()];
+    return { Threads: [...byId.values()], UnloadedDeferredThreadIDs: unloadedDeferredThreadIds };
   }
 
   private async reconcileLocalThreadsWithReadStates(
@@ -1943,6 +1962,7 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
         );
         const topLevelAdvanced =
           !needsSpaceSeed &&
+          !needsThreadSeed &&
           Boolean(topLevelWatermark && topLevelBaseline) &&
           (CompareRfc3339Timestamps(topLevelWatermark, topLevelBaseline) ?? 0) > 0;
         const threadReplyAdvanced =
@@ -1950,7 +1970,7 @@ export class GoogleChatInboxProvider extends AudienceAwareChannelProviderBase {
           Boolean(threadLastReadIso && activeOverride.ThreadWatermarkIso) &&
           (CompareRfc3339Timestamps(threadLastReadIso, activeOverride.ThreadWatermarkIso) ?? 0) > 0;
 
-        overrideBlocksTopLevel = needsSpaceSeed || !topLevelAdvanced;
+        overrideBlocksTopLevel = needsSpaceSeed || needsThreadSeed || !topLevelAdvanced;
         overrideBlocksThreadReply = needsThreadSeed || !threadReplyAdvanced;
 
         if (!overrideBlocksTopLevel && (!threadIdPart || !overrideBlocksThreadReply)) {

@@ -2119,7 +2119,20 @@ describe('GoogleChatInboxProvider & Metadata Contracts', () => {
       const s2 = await driver.SyncAccount(ctx503, false);
       // T40 suffered a transient 503 on sweep 2, so it MUST remain pending for sweep 3!
       expect(ParseGoogleChatSyncCursor(s2.NextCursorJSON, false).PendingReadStateThreads?.['S503']).toContain('T40');
+      // Transient DB error loading deferred thread on sweep 3 MUST also retain T40 for sweep 4!
+      const origRunView503 = p503.RunView;
+      p503.RunView = vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+        if (params.ExtraFilter?.includes('ProviderThreadID IN')) {
+          throw new Error('Transient DB timeout');
+        }
+        return (origRunView503 as unknown as (p: { EntityName: string; ExtraFilter?: string }) => Promise<unknown>)(params);
+      }) as typeof p503.RunView;
       ctx503.Account.SyncCursorJSON = s2.NextCursorJSON ?? null;
+      const s3 = await driver.SyncAccount(ctx503, false);
+      expect(ParseGoogleChatSyncCursor(s3.NextCursorJSON, false).PendingReadStateThreads?.['S503']).toContain('T40');
+      p503.RunView = origRunView503;
+
+      ctx503.Account.SyncCursorJSON = s3.NextCursorJSON ?? null;
       await driver.SyncAccount(ctx503, false);
       expect(msgs503.filter((m) => !m.IsRead)).toHaveLength(41);
 
@@ -2215,6 +2228,78 @@ describe('GoogleChatInboxProvider & Metadata Contracts', () => {
         MessageProviderIDs: [],
       });
       expect(failedMarkUnread.Success).toBe(false);
+
+      // Failed thread RunView lookup during MarkUnread also returns Success: false
+      pFull.RunView = vi.fn(async (params: { EntityName: string }) => {
+        if (params.EntityName === 'MJ: Inbox Threads') {
+          return { Success: false, Results: [], ErrorMessage: 'DB unavailable' };
+        }
+        return { Success: true, Results: [] };
+      }) as typeof pFull.RunView;
+      const failedLookupMarkUnread = await driver.ApplyAction(createContext(pFull), {
+        Action: 'MarkUnread',
+        ThreadProviderID: BuildGoogleChatThreadProviderId('SFULL', 'TFULL'),
+        MessageProviderIDs: [],
+      });
+      expect(failedLookupMarkUnread.Success).toBe(false);
+
+      // Top-level message manual unread with spaceWatermark=12:00 and missing threadWatermark=null
+      // must NOT be cleared when pre-existing threadWatermark=12:10 is seeded on sweep 1!
+      const { provider: pTop, threads: tTop, messages: mTop } = createInMemoryInboxProvider();
+      let topThreadRead: string | null = null;
+      let topQuiet = false;
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes('/spaces?') || url.endsWith('/spaces')) {
+          return jsonResponse({ spaces: [{ name: 'spaces/STOP', displayName: 'Top', spaceType: 'SPACE' }] });
+        }
+        if (url.includes('/spaceReadState')) {
+          return jsonResponse({ lastReadTime: '2026-12-29T12:00:00.000Z' });
+        }
+        if (url.includes('/threadReadState')) {
+          return topThreadRead ? jsonResponse({ lastReadTime: topThreadRead }) : jsonResponse({}, 404);
+        }
+        if (url.includes('/members')) {
+          return jsonResponse({ memberships: [] });
+        }
+        return jsonResponse({
+          messages: topQuiet
+            ? []
+            : [
+                {
+                  name: 'spaces/STOP/messages/m1',
+                  createTime: '2026-12-29T11:00:00.000Z',
+                  text: 'Top-level post',
+                  sender: { name: 'users/2002', displayName: 'Bob' },
+                  thread: { name: 'spaces/STOP/threads/TTOP' },
+                },
+              ],
+        });
+      });
+      const top1 = await driver.SyncAccount(createContext(pTop), false);
+      expect(mTop[0]?.IsRead).toBe(true);
+      mTop[0]!.IsRead = false;
+      tTop[0]!.IsRead = false;
+      tTop[0]!.UnreadCount = 1;
+      topThreadRead = null;
+      await driver.ApplyAction(createContext(pTop), {
+        Action: 'MarkUnread',
+        ThreadProviderID: BuildGoogleChatThreadProviderId('STOP', 'TTOP'),
+        MessageProviderIDs: [],
+      });
+      // Pre-existing thread watermark 12:10 (> 12:00) recovers -> must seed baseline, NOT clear unread!
+      topThreadRead = '2026-12-29T12:10:00.000Z';
+      const topFullCtx = createContext(pTop);
+      topFullCtx.Account.SyncCursorJSON = top1.NextCursorJSON ?? null;
+      await driver.SyncAccount(topFullCtx, true);
+      expect(mTop[0]?.IsRead).toBe(false);
+      topQuiet = true;
+      await driver.SyncAccount(topFullCtx, false);
+      expect(mTop[0]?.IsRead).toBe(false);
+      // Genuine advance to 12:20 now retires the override and marks read!
+      topThreadRead = '2026-12-29T12:20:00.000Z';
+      await driver.SyncAccount(topFullCtx, false);
+      expect(mTop[0]?.IsRead).toBe(true);
     });
   });
 });
